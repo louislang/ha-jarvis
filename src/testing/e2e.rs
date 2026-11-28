@@ -44,6 +44,7 @@ use crate::testing::fakes::FakeHome;
 use crate::testing::fakes::FakePlugin;
 use crate::testing::fakes::FakeReasoner;
 use crate::testing::fakes::FakeWyomingClient;
+use crate::testing::fakes::desks;
 use crate::testing::fakes::timer_desk;
 
 /// The samples of one 20 ms chunk of 16 kHz audio.
@@ -1730,25 +1731,24 @@ mod tests {
         let pools = crate::load_pools(&config.responses, &catalog)?;
         let pools = Arc::new(ArcSwap::from_pointee(pools));
         let catalog = Arc::new(ArcSwap::from_pointee(catalog));
-        let backfill = Backfill::new(
-            config.backfill.clone(),
-            Arc::clone(&reasoner),
-            std::sync::mpsc::channel().0,
-            speech,
-            Arc::clone(&catalog),
-            cache.clone(),
-        );
         let conversation = Conversation::new(
             Arc::clone(&pools),
-            Arc::new(backfill),
+            Arc::new(Backfill::new(
+                config.backfill.clone(),
+                Arc::clone(&reasoner),
+                std::sync::mpsc::channel().0,
+                speech,
+                Arc::clone(&catalog),
+                cache.clone(),
+            )),
             queues,
             current,
             catalog,
             config.model.threshold,
             fake_two(config, reasoner, clock),
-            Arc::new(Habits::new(RequestHabits::default(), 14.0, cache)),
+            Arc::new(Habits::new(RequestHabits::default(), 14.0, cache.clone())),
             recorder,
-            timer_desk(),
+            desks(&cache),
         );
         Ok((conversation, pools))
     }

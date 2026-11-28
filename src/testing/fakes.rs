@@ -54,7 +54,9 @@ use crate::Config;
 use crate::CurrentClassifier;
 use crate::Device;
 use crate::adapters::supertonic::SupertonicTts;
+use crate::app::conversation::Desks;
 use crate::app::conversation::Speakers;
+use crate::app::mute::MuteDesk;
 use crate::app::review;
 use crate::app::timers::TimerDesk;
 use crate::app::training::FIXTURE;
@@ -148,6 +150,16 @@ pub(crate) fn timer_state(helper: &str, value: &str) -> State {
 pub(crate) fn timer_desk() -> Arc<TimerDesk> {
     let store = Arc::new(FakeTimerStore::default());
     Arc::new(futures::executor::block_on(TimerDesk::new(store, 0.85)))
+}
+
+/// The desks of `timer_desk` and a mute desk on `cache`.
+#[must_use]
+pub(crate) fn desks(cache: &watch::Receiver<StateCache>) -> Desks {
+    let mutes = Arc::new(MuteDesk::new(cache.clone()));
+    Desks {
+        timers: timer_desk(),
+        mutes,
+    }
 }
 
 /// A dispatcher that writes the `info` events to `log`.

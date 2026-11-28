@@ -78,11 +78,13 @@ use crate::app::background::Learning;
 use crate::app::background::Prefetch;
 use crate::app::conversation::Change;
 use crate::app::conversation::Conversation;
+use crate::app::conversation::Desks;
 use crate::app::conversation::PoolsTask;
 use crate::app::conversation::Queues;
 use crate::app::conversation::Recorder;
 use crate::app::conversation::Speakers;
 use crate::app::conversation::SystemTwo;
+use crate::app::mute::MuteDesk;
 use crate::app::plugins::Plugins;
 use crate::app::review::Reviewer;
 use crate::app::speech::Listener;
@@ -168,6 +170,7 @@ pub mod ports;
 pub mod app {
     pub mod background;
     pub mod conversation;
+    pub mod mute;
     pub mod plugins;
     pub mod review;
     pub mod speech;
@@ -1577,8 +1580,8 @@ type Started = (
     Arc<LiveModels>,
 );
 
-/// The timer desk of an app and the receiver of its timer changes.
-type Timing = (Arc<TimerDesk>, UnboundedReceiver<TimerInput>);
+/// The timer and the mute desks of an app and the receiver of its timer changes.
+type Timing = (Desks, UnboundedReceiver<TimerInput>);
 
 /// The hot cache, its announce queues, the pools task, the habit task and the timing of an app.
 type Synced = (
@@ -2021,7 +2024,7 @@ async fn start_app_with(
     let loaded = load_models(
         config,
         &reasoner,
-        (&queues, &timers.0),
+        (&queues, &timers.0.timers),
         &home,
         &cache,
         &catalog,
@@ -2307,7 +2310,7 @@ fn process_trainer(config: &Config) -> ProcessTrainer {
 
 /// Starts the sync of a hot cache with `home`, and the pools task of the source pools `pools` and
 /// the habit task of `config` on it. Gives the hot cache, its announce queues, the two tasks, and
-/// the timer desk with the timer changes of the sync.
+/// the desks on it with the timer changes of the sync.
 ///
 /// # Errors
 ///
@@ -2319,8 +2322,8 @@ async fn start_tasks(
 ) -> anyhow::Result<Synced> {
     let (cache, queues, inputs) = start_sync(Arc::clone(home), config);
     let (task, habits) = start_stores(config, pools, &cache)?;
-    let timers = start_timers(config).await?;
-    Ok((cache, queues, task, habits, (timers, inputs)))
+    let desks = start_desks(config, &cache).await?;
+    Ok((cache, queues, task, habits, (desks, inputs)))
 }
 
 /// Starts the pools task of the source pools `pools` and the saved pools of `config`, and the
@@ -2546,15 +2549,22 @@ fn start_sync(
     (receiver, Arc::new(queues), inputs)
 }
 
-/// The timer desk on the log database of `config`.
+/// The timer desk on the log database of `config` and the mute desk on `cache`.
 ///
 /// # Errors
 ///
 /// The log database cannot open.
-async fn start_timers(config: &Config) -> anyhow::Result<Arc<TimerDesk>> {
+async fn start_desks(
+    config: &Config,
+    cache: &watch::Receiver<StateCache>,
+) -> anyhow::Result<Desks> {
     let store = Arc::new(SqliteLog::open(&config.log)?);
     let timers = TimerDesk::new(store, config.dialog.choice_similarity).await;
-    Ok(Arc::new(timers))
+    let mutes = Arc::new(MuteDesk::new(cache.clone()));
+    Ok(Desks {
+        timers: Arc::new(timers),
+        mutes,
+    })
 }
 
 /// Starts a task that pre-renders `pools` with `speech` for the area names of the first snapshot
@@ -2779,6 +2789,7 @@ mod tests {
     use crate::testing::fakes::FakeVoiceEmbedder;
     use crate::testing::fakes::FakeWyomingClient;
     use crate::testing::fakes::MqttSubscriber;
+    use crate::testing::fakes::desks;
     use crate::testing::fakes::timer_desk;
 
     /// A valid configuration with every field.
@@ -3695,7 +3706,7 @@ mod tests {
             two(config),
             Arc::new(habits),
             recorder(utterances),
-            timer_desk(),
+            desks(&activation.cache),
         ))
     }
 

@@ -35,6 +35,7 @@ use crate::SpeakerConfig;
 use crate::app::background::Answers;
 use crate::app::background::Backfill;
 use crate::app::background::Habits;
+use crate::app::mute::MuteDesk;
 use crate::app::plugins::Plugins;
 use crate::app::speech::Committed;
 use crate::app::speech::Utterances;
@@ -70,6 +71,7 @@ use crate::domain::feedback::Tagged;
 use crate::domain::intent;
 use crate::domain::model::Prediction;
 use crate::domain::model::Slot;
+use crate::domain::mute::MuteRequest;
 use crate::domain::responses;
 use crate::domain::responses::Pools;
 use crate::domain::responses::Response;
@@ -268,6 +270,14 @@ pub fn start_writer(log: Arc<dyn InteractionLog>) -> (UnboundedSender<Write>, Jo
     (writer, task)
 }
 
+/// The desks that decide the timer and the mute requests.
+pub struct Desks {
+    /// The timer table, which decides the timer requests.
+    pub timers: Arc<TimerDesk>,
+    /// The mute desk, which decides the mute requests.
+    pub mutes: Arc<MuteDesk>,
+}
+
 /// Decides requests with System One and dispatches the decisions to the home, System Two, the
 /// announce queues and the pools task.
 #[derive(Clone)]
@@ -300,6 +310,8 @@ pub struct Conversation {
     library: Arc<OnceLock<Arc<dyn MediaLibrary>>>,
     /// The timer table, which decides the timer requests.
     timers: Arc<TimerDesk>,
+    /// The mute desk, which decides the mute requests.
+    mutes: Arc<MuteDesk>,
 }
 
 impl Conversation {
@@ -308,7 +320,7 @@ impl Conversation {
     /// responses with a random source seeded from the time of `two`. Records the requests in
     /// `habits` and in `recorder`, with IDs from the time of `two` in microseconds, above the
     /// stored IDs of `recorder`. Starts the training runs of `train` requests with the trigger of
-    /// `recorder`. Gives the timer requests to `timers`.
+    /// `recorder`. Gives the timer and the mute requests to `desks`.
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -324,7 +336,7 @@ impl Conversation {
         two: SystemTwo,
         habits: Arc<Habits>,
         recorder: Recorder,
-        timers: Arc<TimerDesk>,
+        desks: Desks,
     ) -> Self {
         use rand::SeedableRng;
         let now = two.clock.now();
@@ -346,7 +358,8 @@ impl Conversation {
             next_id,
             titles: Arc::new(ArcSwap::from_pointee(Vec::new())),
             library: Arc::default(),
-            timers,
+            timers: desks.timers,
+            mutes: desks.mutes,
         }
     }
 
@@ -684,7 +697,8 @@ impl Conversation {
 
     /// The decision for `prediction` of `request` (`started`) in `turn`, with a `Timer` as the
     /// decision of the timer desk for the satellite of `heard` at its time, and the guard of its
-    /// call. `None` for a `Stop` turn whose decision is not a `Reply`.
+    /// call, and a `Mute` as the decision of the mute desk (`muted`). `None` for a `Stop` turn
+    /// whose decision is not a `Reply`.
     async fn timed(
         &self,
         prediction: &Prediction,
@@ -696,13 +710,26 @@ impl Conversation {
         if turn == Turn::Stop && !matches!(decision, Decision::Reply { .. }) {
             return None;
         }
-        let Decision::Timer(request) = decision else {
-            return Some((decision, None));
+        let request = match decision {
+            Decision::Timer(request) => request,
+            Decision::Mute(request) => return Some((self.muted(&request, heard).await, None)),
+            decision => return Some((decision, None)),
         };
         let (satellite, pools) = (heard.satellite.clone(), self.pools.load());
         let timers = &self.timers;
         let timed = timers.decide(&request, satellite, heard.time, &pools, &self.rng);
         Some(timed.await)
+    }
+
+    /// The decision of the mute desk for `request` on the satellite of `heard`, after it stops the
+    /// rings there.
+    async fn muted(&self, request: &MuteRequest, heard: &Heard) -> Decision {
+        let satellite = heard.satellite.as_deref();
+        if let Some(satellite) = satellite {
+            self.timers.stop(satellite).await;
+        }
+        let pools = self.pools.load();
+        self.mutes.decide(request, satellite, &pools, &self.rng)
     }
 
     /// `decision`, with a `Train` as a `Reply` with its reply when `voice` of the trigger starts a
@@ -1000,8 +1027,7 @@ impl Conversation {
 
     /// The decision for `prediction` with its Plex title matched (`titled`) of `request` in the
     /// current hot cache and pools, a `not_in_library` reply when the title has no match, a reply
-    /// with the fresh prefetched answer of `prefetched` or `prefetched_fetch`. A `Mute` defers to
-    /// System Two.
+    /// with the fresh prefetched answer of `prefetched` or `prefetched_fetch`.
     fn decide(&self, prediction: &Prediction, request: &Request) -> Decision {
         if let Some(text) = self.prefetched(prediction, request) {
             return stored_reply(text);
@@ -1022,9 +1048,6 @@ impl Conversation {
             self.threshold,
             rng,
         );
-        if let Decision::Mute(_) = decision {
-            return decide::defer(request, &pools, rng);
-        }
         match self.prefetched_fetch(&decision, request) {
             Some(text) => stored_reply(text),
             None => decision,
@@ -2819,7 +2842,7 @@ mod tests {
         let clock = Arc::new(FakeClock(Timestamp::UNIX_EPOCH));
         let backfill = backfill(changes, Arc::clone(&reasoner), &queues, max_pool);
         let habits = Habits::new(RequestHabits::default(), 14.0, queues.cache.clone());
-        let (queues, timeout) = (Arc::new(queues), TIMEOUT);
+        let (desks, queues) = (fakes::desks(&queues.cache), Arc::new(queues));
         Conversation::new(
             pools,
             backfill,
@@ -2831,7 +2854,7 @@ mod tests {
                 reasoner,
                 plugins: registry(Vec::new()),
                 clock,
-                timeout,
+                timeout: TIMEOUT,
                 allowed_domains: ALLOWED.map(str::to_owned).to_vec(),
                 read_services: vec!["calendar.get_events".to_owned()],
                 prefetch_services: vec!["calendar.get_events".to_owned()],
@@ -2839,7 +2862,7 @@ mod tests {
             },
             Arc::new(habits),
             recorder(),
-            fakes::timer_desk(),
+            desks,
         )
     }
 
@@ -4220,7 +4243,10 @@ mod tests {
             two,
             base.habits,
             recorder,
-            base.timers,
+            Desks {
+                timers: base.timers,
+                mutes: base.mutes,
+            },
         );
         let _ = conversation.handle(LIGHTS, on_satellite()).await?;
         let ids: Vec<u64> = written(&log)
@@ -6921,6 +6947,118 @@ mod tests {
         cache.send_modify(|cache| cache.states.retain(|id, _| !speaker(id)));
         assert_eq!(in_the_kitchen(&conversation, "stop").await?, "Okay.");
         assert_eq!(reasoner.questions(), [] as [&str; 0]);
+        Ok(())
+    }
+
+    /// The mute switch of the kitchen satellite.
+    const KITCHEN_MUTE: &str = "switch.carson_kitchen_mute_microphones";
+
+    /// AC-20.7-1.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_7_1_mute_turns_on_the_switch_after_the_reply() -> anyhow::Result<()> {
+        let home = Arc::new(FakeHome::default());
+        let (_cache, conversation) = pausing(&home, &Arc::default(), &["mute"])?;
+        let Handled { text, after } = conversation.handle("mute", in_kitchen()).await?;
+        assert_eq!((text.as_str(), home.calls()), ("Muting.", Vec::new()));
+        after.expect("the mute call").await?;
+        assert_eq!(home.calls(), [service("switch", "turn_on", KITCHEN_MUTE)]);
+        Ok(())
+    }
+
+    /// The texts that `home` announced on `satellite`, in order.
+    fn announced_on(home: &FakeHome, satellite: &str) -> Vec<String> {
+        let calls = home.calls();
+        let on = calls.iter().filter(|call| call.target == [satellite]);
+        let texts = on.filter_map(|call| call.data.get("message")?.as_str());
+        texts.map(str::to_owned).collect()
+    }
+
+    /// A store with "chicken" of the kitchen satellite on `timer.jarvis_1` and "pizza" of `office`
+    /// on `pizza`.
+    fn kitchen_and_office(office: &str, pizza: &str) -> Arc<FakeTimerStore> {
+        let store = stored(&[(J1, "chicken"), (pizza, "pizza")]);
+        let timer = Timer {
+            satellite: Some(office.to_owned()),
+            ..named("pizza", false)
+        };
+        let saved = store.timers.lock();
+        saved
+            .expect("no test panics")
+            .timers
+            .insert(pizza.to_owned(), timer);
+        store
+    }
+
+    /// Finishes the timer of each of `helpers` in the timer desk of `conversation`.
+    async fn finish(conversation: &Conversation, helpers: &[&str]) {
+        let ended = helpers.iter().map(|helper| {
+            let (entity_id, end) = ((*helper).to_owned(), TimerEnd::Finished);
+            TimerInput::Event(Event::TimerEnded { entity_id, end })
+        });
+        feed(conversation, ended.collect()).await;
+    }
+
+    /// A conversation on `home` and `reasoner`, whose System Two steps wait for the test, whose
+    /// classifier gives `unknown` and then `mute`, and whose timers of `kitchen_and_office` ring.
+    /// Also the System Two job of "plan dinner" from the kitchen satellite.
+    async fn ringing(
+        home: &Arc<FakeHome>,
+        reasoner: &Arc<FakeReasoner>,
+        office: &str,
+    ) -> anyhow::Result<(Conversation, JoinHandle<anyhow::Result<()>>)> {
+        let pizza = "timer.jarvis_2";
+        let store = kitchen_and_office(office, pizza);
+        let labels = ["unknown", "mute"].map(|label| Prediction {
+            ranked: vec![(label.to_owned(), 0.9)],
+            slots: Vec::new(),
+        });
+        let (_cache, mut conversation) = desked(home, labels.to_vec(), &store, "active").await;
+        conversation.two.reasoner = Arc::clone(reasoner) as _;
+        conversation.two.timeout = Duration::from_secs(3600);
+        reasoner.hold_steps();
+        finish(&conversation, &[J1, pizza]).await;
+        let deferred = conversation.handle("plan dinner", in_kitchen()).await?;
+        let job = tokio::spawn(deferred.after.expect("a System Two job"));
+        Ok((conversation, job))
+    }
+
+    /// AC-20.7-2.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_7_2_mute_ends_the_ring_and_the_job_there() -> anyhow::Result<()> {
+        let (home, reasoner) = (Arc::default(), Arc::default());
+        let office = "assist_satellite.carson_office";
+        let (conversation, job) = ringing(&home, &reasoner, office).await?;
+        tokio::time::sleep(Duration::from_secs(16)).await;
+        let step = reasoner.take_step().expect("the answer waits");
+        let rang = announced_on(&home, SATELLITE);
+        assert_eq!(in_the_kitchen(&conversation, "mute").await?, "Muting.");
+        _ = step.send(Scripted::Sentence("Pasta."));
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        drop(reasoner.take_step());
+        job.await??;
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        assert_eq!(announced_on(&home, SATELLITE), rang);
+        assert_eq!(announced_on(&home, office).len(), 8);
+        Ok(())
+    }
+
+    /// AC-20.7-3.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_7_3_mute_without_a_switch_fails() -> anyhow::Result<()> {
+        let home = Arc::new(FakeHome::default());
+        let (cache, conversation) = pausing(&home, &Arc::default(), &["mute", "mute"])?;
+        let typed = Context {
+            device_id: Some(KITCHEN.to_owned()),
+            ..Context::default()
+        };
+        let failure = "Sorry, I could not do that.";
+        assert_eq!(settled(&conversation, "mute", typed).await?, failure);
+        cache.send_modify(|cache| {
+            let entities = Arc::make_mut(&mut cache.entities);
+            entities.retain(|entity| entity.entity_id.0 != KITCHEN_MUTE);
+        });
+        assert_eq!(in_the_kitchen(&conversation, "mute").await?, failure);
+        assert_eq!(home.calls(), []);
         Ok(())
     }
 }

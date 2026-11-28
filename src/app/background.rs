@@ -1179,9 +1179,9 @@ mod tests {
     use crate::testing::fakes::FakeTts;
     use crate::testing::fakes::Scripted;
     use crate::testing::fakes::SetClock;
+    use crate::testing::fakes::desks;
     use crate::testing::fakes::house;
     use crate::testing::fakes::log_dispatch;
-    use crate::testing::fakes::timer_desk;
 
     /// The entity that the tests change.
     const KITCHEN: &str = "light.kitchen";
@@ -2785,7 +2785,6 @@ mod tests {
         let backfill = crate::backfill(config, &two.reasoner, activation);
         let pools = response_pools();
         let (catalog, threshold) = (Arc::clone(&activation.catalog), config.model.threshold);
-        let habits = Arc::clone(&learner.learning.habits);
         Conversation::new(
             pools,
             backfill,
@@ -2794,9 +2793,9 @@ mod tests {
             catalog,
             threshold,
             two,
-            habits,
+            Arc::clone(&learner.learning.habits),
             recorder,
-            timer_desk(),
+            desks(&activation.cache),
         )
     }
 
