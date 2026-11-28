@@ -20,6 +20,7 @@ use crate::domain::dialog::Pending;
 use crate::domain::intent;
 use crate::domain::model::Prediction;
 use crate::domain::model::Slot;
+use crate::domain::mute::MuteRequest;
 use crate::domain::responses;
 use crate::domain::responses::Pools;
 use crate::domain::select;
@@ -63,6 +64,8 @@ pub enum Decision {
     },
     /// Act on a timer.
     Timer(TimerRequest),
+    /// Mute the satellite.
+    Mute(MuteRequest),
 }
 
 /// A selected response.
@@ -368,8 +371,8 @@ fn has_domain(entity_id: &str, domains: &[&str]) -> bool {
 }
 
 /// The decision for `prediction` of `request`: a System Two job for an `unknown`, uncertain or
-/// removed label or a `prefetch`, `Train` for a `train`, `Timer` for a `timer`, else the decision
-/// of the command, the query or the fetch in its area.
+/// removed label or a `prefetch`, `Train` for a `train`, `Timer` for a `timer`, `Mute` for a
+/// `mute`, else the decision of the command, the query or the fetch in its area.
 #[verus_spec(decision =>
     requires
         responses::valid_pools(pools@, *catalog),
@@ -380,13 +383,15 @@ fn has_domain(entity_id: &str, domains: &[&str]) -> bool {
         prediction.ranked@.len() > 0 && !cataloged(*catalog, prediction.ranked@[0].0@)
             ==> deferred(decision, request.transcript),
         !(decision matches Decision::Defer { job: Job::Llm(_), .. }) && !(decision is Train)
-            && !(decision is Timer)
+            && !(decision is Timer) && !(decision is Mute)
             ==> exists|index: int| #[trigger] timing(*prediction, *catalog, threshold, index)
             && handled(*prediction, *catalog, threshold, index)
             && placed(catalog.intents@[index], *prediction, *request, *cache, decision),
         decision matches Decision::Timer(made)
             ==> exists|index: int| #[trigger] timing(*prediction, *catalog, threshold, index)
             && catalog.intents@[index].kind is Timer && catalog.intents@[index].timer == Some(made.action),
+        decision is Mute ==> exists|index: int| #[trigger] timing(*prediction, *catalog, threshold, index)
+            && catalog.intents@[index].kind is Mute,
 )]
 #[must_use]
 pub fn decide(
@@ -433,6 +438,7 @@ pub fn decide(
         placed(*intent, *prediction, *request, *cache, decision),
         !(decision is Train),
         !(decision is Timer),
+        !(decision is Mute),
 )]
 fn act(
     intent: &Intent,
@@ -1150,8 +1156,8 @@ fn train(intent: &Intent, pools: &Pools, rng: &mut StdRng) -> Decision {
 }
 
 /// `Train` for a train `intent`, else for a timer `intent` the request with its action, the
-/// `timer` and `duration` slots of `prediction` and the transcript of `request`, else a System Two
-/// job.
+/// `timer` and `duration` slots of `prediction` and the transcript of `request`, else for a mute
+/// `intent` the request with its `duration` slot and the transcript, else a System Two job.
 #[verus_spec(decision =>
     requires
         pools@.contains_key(crate::domain::contracts::string_key(intent.name@)),
@@ -1161,7 +1167,9 @@ fn train(intent: &Intent, pools: &Pools, rng: &mut StdRng) -> Decision {
     ensures
         decision matches Decision::Timer(made)
             ==> intent.kind is Timer && intent.timer == Some(made.action),
-        !(decision is Train) && !(decision is Timer) ==> deferred(decision, request.transcript),
+        decision is Mute ==> intent.kind is Mute,
+        !(decision is Train) && !(decision is Timer) && !(decision is Mute)
+            ==> deferred(decision, request.transcript),
 )]
 fn direct(
     intent: &Intent,
@@ -1176,6 +1184,11 @@ fn direct(
             intent: intent.name.clone(),
             action,
             timer: filled(&slots, "timer"),
+            duration: filled(&slots, "duration"),
+            transcript: request.transcript.clone(),
+        }),
+        (Kind::Mute, _, Some(slots)) => Decision::Mute(MuteRequest {
+            intent: intent.name.clone(),
             duration: filled(&slots, "duration"),
             transcript: request.transcript.clone(),
         }),
@@ -1986,6 +1999,29 @@ mod tests {
     #[test]
     fn ac_19_5_4_timer_set_without_slots_has_none() {
         assert_eq!(timer_decision(&[], None), set_timer(None, None));
+    }
+
+    /// AC-20.6-2.
+    #[test]
+    fn ac_20_6_2_mute_gives_the_mute_request() {
+        let transcript = "mute for ten minutes";
+        let cache = StateCache::load(house());
+        for area in [Some("kitchen"), None] {
+            let request = Request {
+                transcript: transcript.to_owned(),
+                area: area.map(|area| AreaId(area.to_owned())),
+                now: Timestamp::UNIX_EPOCH,
+                address: None,
+            };
+            let slots = [("duration", "ten minutes")];
+            let decision = decided_for(&catalog(), ("mute", 0.95), &slots, &request, &cache);
+            let expected = Decision::Mute(MuteRequest {
+                intent: "mute".to_owned(),
+                duration: Some("ten minutes".to_owned()),
+                transcript: transcript.to_owned(),
+            });
+            assert_eq!(decision, expected, "the decision in {area:?}");
+        }
     }
 
     /// The reference house with the state `state` for the entity `id`.

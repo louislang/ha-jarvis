@@ -91,6 +91,8 @@ pub enum Kind {
     Train,
     /// Set, cancel, pause, resume or tell the time left on a timer.
     Timer,
+    /// Turn on the mute switch of the satellite.
+    Mute,
 }
 
 /// The entities that the service of an intent gets.
@@ -148,6 +150,8 @@ pub enum CatalogError {
     /// The timer intent with this name has no `timer` or has a `service`, or the intent of
     /// another kind with this name has a `timer`.
     Timer(String),
+    /// The mute intent with this name has a `service`.
+    Mute(String),
 }
 
 /// Checks the example counts, the example markup, the intent names, the template variables and
@@ -202,15 +206,15 @@ fn check_intent(catalog: &Catalog, index: usize) -> Result<(), CatalogError> {
 fn check_fresh(intent: &Intent) -> Result<(), CatalogError> {
     match (intent.kind, intent.fresh_min) {
         (Kind::Fetch | Kind::Prefetch, None | Some(0))
-        | (Kind::Command | Kind::Query | Kind::Train | Kind::Timer, Some(_)) => {
+        | (Kind::Command | Kind::Query | Kind::Train | Kind::Timer | Kind::Mute, Some(_)) => {
             Err(CatalogError::FreshMin(intent.name.clone()))
         }
         _ => Ok(()),
     }
 }
 
-/// Checks that `intent` has a `timer` and no `service` if it is a timer intent, and no `timer`
-/// otherwise.
+/// Checks that `intent` has a `timer` and no `service` if it is a timer intent, no `timer`
+/// otherwise, and no `service` if it is a mute intent.
 #[verus_spec(result =>
     ensures
         result is Ok <==> timed(*intent),
@@ -219,6 +223,7 @@ fn check_timer(intent: &Intent) -> Result<(), CatalogError> {
     match (intent.kind, intent.timer, &intent.service) {
         (Kind::Timer, Some(_), None) => Ok(()),
         (Kind::Timer, _, _) | (_, Some(_), _) => Err(CatalogError::Timer(intent.name.clone())),
+        (Kind::Mute, _, Some(_)) => Err(CatalogError::Mute(intent.name.clone())),
         _ => Ok(()),
     }
 }
@@ -476,13 +481,13 @@ pub open spec fn fresh(intent: Intent) -> bool {
     }
 }
 
-/// True when `intent` has a `timer` and no `service` if it is a timer intent, and no `timer`
-/// otherwise.
+/// True when `intent` has a `timer` and no `service` if it is a timer intent, no `timer`
+/// otherwise, and no `service` if it is a mute intent.
 pub open spec fn timed(intent: Intent) -> bool {
     if intent.kind is Timer {
         intent.timer is Some && intent.service is None
     } else {
-        intent.timer is None
+        intent.timer is None && (intent.kind is Mute ==> intent.service is None)
     }
 }
 
@@ -616,7 +621,7 @@ mod tests {
             queue_music music_next music_pause volume_up volume_down volume_set play_movie \
             continue_show play_episode tv_pause tv_skip tv_stop new_shows lights_off fan_off \
             climate_up music_resume music_previous tv_off start_training timer_set timer_cancel \
-            timer_cancel_last timer_pause timer_resume timer_left";
+            timer_cancel_last timer_pause timer_resume timer_left mute";
         assert_eq!(names.join(" "), expected);
         assert_eq!(validate_catalog(&catalog), Ok(()));
     }
@@ -732,7 +737,7 @@ mod tests {
             queue_music music_next music_pause volume_up volume_down volume_set play_movie \
             continue_show play_episode tv_pause tv_skip tv_stop new_shows lights_off fan_off \
             climate_up music_resume music_previous tv_off start_training timer_set timer_cancel \
-            timer_cancel_last timer_pause timer_resume timer_left";
+            timer_cancel_last timer_pause timer_resume timer_left mute";
         assert_eq!(labels(&catalog()).join(" "), expected);
     }
 
@@ -778,8 +783,13 @@ mod tests {
     /// AC-19.5-2.
     #[test]
     fn ac_19_5_2_wrong_timer_names_intent() {
-        let last = catalog().intents.len() - 1;
-        let result = validate(|intents| intents[last].timer = None);
+        let catalog = catalog();
+        let left = catalog
+            .intents
+            .iter()
+            .position(|intent| intent.name == "timer_left");
+        let left = left.expect("intents.toml has timer_left");
+        let result = validate(|intents| intents[left].timer = None);
         assert_eq!(result, Err(CatalogError::Timer("timer_left".to_owned())));
         let result = validate(|intents| intents[0].timer = Some(TimerAction::Set));
         assert_eq!(result, Err(CatalogError::Timer("lights_on".to_owned())));

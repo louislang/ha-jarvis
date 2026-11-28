@@ -363,3 +363,9 @@ kind = "timer"
 examples = ["how long is left on the timer", "how long do we have left on the [chicken](timer) timer", "how much time is left on the [pasta](timer) timer", "how much time is left", "how long until the timer goes off"]
 optional = ["timer", "duration"]
 timer = "left"
+
+[[intent]]
+name = "mute"
+kind = "mute"
+examples = ["mute", "be quiet", "mute for [ten minutes](duration)", "be quiet for [an hour](duration)", "mute until i unmute", "mute the microphone", "stop listening", "mute yourself for [thirty minutes](duration)"]
+optional = ["duration"]
