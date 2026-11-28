@@ -24,6 +24,7 @@ flowchart LR
     subgraph app
         crate_app_background[background]
         crate_app_conversation[conversation]
+        crate_app_mute[mute]
         crate_app_plugins[plugins]
         crate_app_review[review]
         crate_app_speech[speech]
@@ -74,6 +75,7 @@ flowchart LR
     crate --> crate_adapters_supertonic
     crate --> crate_app_background
     crate --> crate_app_conversation
+    crate --> crate_app_mute
     crate --> crate_app_plugins
     crate --> crate_app_review
     crate --> crate_app_speech
@@ -91,6 +93,7 @@ flowchart LR
     crate --> crate_domain_timers
     crate --> crate_domain_training
     crate --> crate_ports
+    crate --> crate_testing_fakes
     crate_adapters_files --> crate_adapters_files
     crate_adapters_files --> crate_domain_learn
     crate_adapters_files --> crate_ports
@@ -169,6 +172,7 @@ flowchart LR
     crate_app_conversation --> crate
     crate_app_conversation --> crate_app_background
     crate_app_conversation --> crate_app_conversation
+    crate_app_conversation --> crate_app_mute
     crate_app_conversation --> crate_app_plugins
     crate_app_conversation --> crate_app_speech
     crate_app_conversation --> crate_app_timers
@@ -179,6 +183,7 @@ flowchart LR
     crate_app_conversation --> crate_domain_feedback
     crate_app_conversation --> crate_domain_intent
     crate_app_conversation --> crate_domain_model
+    crate_app_conversation --> crate_domain_mute
     crate_app_conversation --> crate_domain_responses
     crate_app_conversation --> crate_domain_speaker
     crate_app_conversation --> crate_domain_speech
@@ -187,6 +192,11 @@ flowchart LR
     crate_app_conversation --> crate_domain_timers
     crate_app_conversation --> crate_domain_training
     crate_app_conversation --> crate_ports
+    crate_app_mute --> crate_app_mute
+    crate_app_mute --> crate_domain_decide
+    crate_app_mute --> crate_domain_mute
+    crate_app_mute --> crate_domain_responses
+    crate_app_mute --> crate_domain_state_cache
     crate_app_plugins --> crate
     crate_app_plugins --> crate_app_plugins
     crate_app_plugins --> crate_domain_decide
