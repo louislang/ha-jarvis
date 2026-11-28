@@ -508,12 +508,17 @@ fn variables(name: &str, catalog: &Catalog) -> BTreeSet<String> {
 
 /// `slots` with the built-ins of a pool of an intent of `kind` and `target`: `area`, `entity` or
 /// the `entities` of a list query, and the `response` of a fetch. A timer pool has only `timer`,
-/// `duration` and `timers`.
+/// `duration` and `timers`, and a mute pool only `duration`.
 #[verus_verify]
 #[must_use]
 pub fn pool_variables(slots: BTreeSet<String>, kind: Kind, target: Target) -> BTreeSet<String> {
     if kind == Kind::Timer {
         return timer_variables();
+    }
+    if kind == Kind::Mute {
+        let mut variables = BTreeSet::new();
+        variables.insert("duration".to_owned());
+        return variables;
     }
     let mut variables = slots;
     variables.insert("area".to_owned());
@@ -1183,6 +1188,23 @@ mod tests {
     fn ac_19_5_5_timer_pool_with_area_names_pool_and_variable() {
         let result = validate(|pools, _| set(pools, "timer_set", &["Set in the {{ area }}."]));
         assert_eq!(result, unknown("timer_set", "area"));
+    }
+
+    /// AC-20.6-1.
+    #[test]
+    fn ac_20_6_1_mute_intent_and_pool_are_valid() {
+        assert_eq!(validate(|_, _| {}), Ok(()));
+        let mut catalog: Catalog = toml::from_str(INTENTS).expect("intents.toml is a catalog");
+        assert_eq!(catalog::validate_catalog(&catalog), Ok(()));
+        let mute = catalog
+            .intents
+            .iter_mut()
+            .find(|intent| intent.kind == Kind::Mute);
+        mute.expect("intents.toml has mute").service = Some("switch.turn_on".to_owned());
+        let error = Err(catalog::CatalogError::Mute("mute".to_owned()));
+        assert_eq!(catalog::validate_catalog(&catalog), error);
+        let result = validate(|pools, _| set(pools, "mute", &["Muting the {{ area }}."]));
+        assert_eq!(result, unknown("mute", "area"));
     }
 
     /// AC-10.4-3.

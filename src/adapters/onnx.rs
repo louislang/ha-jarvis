@@ -557,9 +557,9 @@ mod tests {
             .collect()
     }
 
-    /// AC-19.5-6.
-    #[tokio::test]
-    async fn ac_19_5_6_timer_examples_give_their_intent_and_slots() -> anyhow::Result<()> {
+    /// Checks that the fixture model gives each seed example of an intent that starts with
+    /// `prefix` its intent and the slots of its markup, and gives the names of those intents.
+    async fn assert_examples(prefix: &str) -> anyhow::Result<BTreeSet<String>> {
         let classifier = OnnxLoader.load(Path::new(FIXTURE), Device::Cpu).await?;
         let house = Path::new("src/testing/house.json");
         let set = crate::seed_examples(Path::new("jarvis.toml"), Some(house))?;
@@ -568,7 +568,7 @@ mod tests {
             let Label::Intent(intent) = &example.label else {
                 continue;
             };
-            if !intent.starts_with("timer_") {
+            if !intent.starts_with(prefix) {
                 continue;
             }
             let prediction = classifier.predict("area: none", &example.text).await?;
@@ -578,7 +578,22 @@ mod tests {
             assert_eq!(prediction.slots, expected, "slots of {}", example.text);
             intents.insert(intent.clone());
         }
+        Ok(intents)
+    }
+
+    /// AC-19.5-6.
+    #[tokio::test]
+    async fn ac_19_5_6_timer_examples_give_their_intent_and_slots() -> anyhow::Result<()> {
+        let intents = assert_examples("timer_").await?;
         assert_eq!(intents.len(), 6, "the timer intents {intents:?}");
+        Ok(())
+    }
+
+    /// AC-20.6-4.
+    #[tokio::test]
+    async fn ac_20_6_4_mute_examples_give_mute_and_their_slots() -> anyhow::Result<()> {
+        let intents = assert_examples("mute").await?;
+        assert_eq!(intents, BTreeSet::from(["mute".to_owned()]));
         Ok(())
     }
 
@@ -601,15 +616,23 @@ mod tests {
         Ok(())
     }
 
+    /// The light commands that a new intent must not take from `lights_on`.
+    const LIGHT_COMMANDS: [&str; 3] = [
+        "turn on the office lights",
+        "office lights on",
+        "turn the office lights on",
+    ];
+
     /// AC-19.5-7.
     #[tokio::test]
     async fn ac_19_5_7_light_commands_stay_confident() -> anyhow::Result<()> {
-        let texts = [
-            "turn on the office lights",
-            "office lights on",
-            "turn the office lights on",
-        ];
-        assert_confident("lights_on", &texts).await
+        assert_confident("lights_on", &LIGHT_COMMANDS).await
+    }
+
+    /// AC-20.6-5.
+    #[tokio::test]
+    async fn ac_20_6_5_light_commands_stay_confident_with_mute() -> anyhow::Result<()> {
+        assert_confident("lights_on", &LIGHT_COMMANDS).await
     }
 
     /// Field defect of 2026-11-25: a timer name with no duration went to System Two.

@@ -1277,7 +1277,8 @@ fn described(
 
 /// A copy of `value`, or an empty string.
 #[verus_verify]
-fn text(value: Option<&String>) -> String {
+#[must_use]
+pub fn text(value: Option<&String>) -> String {
     match value {
         Some(value) => value.clone(),
         None => String::new(),
@@ -1290,7 +1291,7 @@ fn text(value: Option<&String>) -> String {
         responses::filled(pools@),
         pools@.contains_key(crate::domain::contracts::string_key(name@)),
 )]
-fn rendered(
+pub fn rendered(
     pools: &Pools,
     name: &str,
     context: &serde_json::Map<String, Value>,
@@ -1302,12 +1303,16 @@ fn rendered(
 }
 
 /// A random response of the pool `name`, with its template as the text.
+///
+/// # Panics
+///
+/// `pools` has no pool `name`.
 #[verus_spec(
     requires
         responses::filled(pools@),
         pools@.contains_key(crate::domain::contracts::string_key(name@)),
 )]
-fn pick(pools: &Pools, name: &str, rng: &mut StdRng) -> Chosen {
+pub fn pick(pools: &Pools, name: &str, rng: &mut StdRng) -> Chosen {
     proof! {
         broadcast use
             crate::domain::contracts::axiom_string_contains_borrowed_key,

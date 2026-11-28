@@ -1,9 +1,14 @@
-//! The plan of a mute request and the rule of its end.
+//! The plan of a mute request, its answer and the rule of its end.
 
 use jiff::Timestamp;
+use rand::rngs::StdRng;
+use serde_json::Value;
 use vstd::prelude::*;
 
+use crate::domain::decide::Decision;
+use crate::domain::responses::Pools;
 use crate::domain::state::EntityId;
+use crate::domain::state::ServiceCall;
 use crate::domain::state_cache;
 use crate::domain::state_cache::StateCache;
 use crate::domain::timers;
@@ -98,6 +103,43 @@ pub fn unmutes(mute: &Mute, cache: &StateCache) -> bool {
             && state.last_updated.as_nanosecond() == mute.updated.as_nanosecond())
 }
 
+/// The reply to `plan`: from the pool of the intent of `request` with the call `switch.turn_on` on
+/// the switch of `Mute`, else from `failure` with no call.
+#[verus_spec(decision =>
+    requires
+        crate::domain::responses::filled(pools@),
+        pools@.contains_key(crate::domain::contracts::string_key(request.intent@)),
+        pools@.contains_key(crate::domain::contracts::string_key("failure"@)),
+    ensures
+        decision is Reply,
+        decision matches Decision::Reply { call: Some(made), .. }
+            ==> *plan matches Plan::Mute { switch, .. } && switched_on(made, switch),
+)]
+#[must_use]
+pub fn answer(plan: &Plan, request: &MuteRequest, pools: &Pools, rng: &mut StdRng) -> Decision {
+    if let Plan::Mute { switch, .. } = plan {
+        let mut context = serde_json::Map::new();
+        let duration = timers::text(request.duration.as_ref());
+        context.insert("duration".to_owned(), Value::from(duration));
+        let reply = timers::rendered(pools, request.intent.as_str(), &context, rng);
+        if let Some(reply) = reply {
+            let call = ServiceCall {
+                domain: "switch".to_owned(),
+                service: "turn_on".to_owned(),
+                target: vec![switch.0.clone()],
+                data: serde_json::Map::new(),
+                return_response: false,
+            };
+            return Decision::Reply {
+                reply,
+                call: Some(call),
+            };
+        }
+    }
+    let reply = timers::pick(pools, "failure", rng);
+    Decision::Reply { reply, call: None }
+}
+
 verus! {
 
 broadcast use {
@@ -116,12 +158,23 @@ pub open spec fn still_muted(cache: StateCache, mute: Mute) -> bool {
         == crate::domain::contracts::nanosecond(mute.updated)
 }
 
+/// True when `made` is `switch.turn_on` on `switch`.
+pub open spec fn switched_on(made: ServiceCall, switch: EntityId) -> bool {
+    &&& made.domain@ == "switch"@
+    &&& made.service@ == "turn_on"@
+    &&& made.target@.len() == 1
+    &&& made.target@[0]@ == switch.0@
+}
+
 } // verus!
 
 /// Tests of the mute plan.
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use jiff::SignedDuration;
+    use rand::SeedableRng;
 
     use super::*;
     use crate::testing::fakes::house;
@@ -179,6 +232,39 @@ mod tests {
         state.state = value.to_owned();
         state.last_updated = updated;
         StateCache::load(house)
+    }
+
+    /// The answer to `plan` for a `mute` request with the duration slot `duration`.
+    fn answered(plan: &Plan, duration: Option<&str>) -> (String, Option<ServiceCall>) {
+        let catalog = crate::load_catalog(Path::new("intents.toml")).expect("a catalog");
+        let pools = crate::load_pools(Path::new("responses.toml"), &catalog).expect("pools");
+        let rng = &mut StdRng::seed_from_u64(1);
+        let Decision::Reply { reply, call } = answer(plan, &request(duration), &pools, rng) else {
+            panic!("the answer to {plan:?} is not a reply");
+        };
+        (reply.text, call)
+    }
+
+    /// AC-20.6-3.
+    #[test]
+    fn ac_20_6_3_mute_replies_and_turns_on_the_switch() {
+        let mute = Plan::Mute {
+            switch: EntityId(KITCHEN_MUTE.to_owned()),
+            seconds: Some(600),
+        };
+        let call = ServiceCall {
+            domain: "switch".to_owned(),
+            service: "turn_on".to_owned(),
+            target: vec![KITCHEN_MUTE.to_owned()],
+            data: serde_json::Map::new(),
+            return_response: false,
+        };
+        let muting = ("Muting for ten minutes.".to_owned(), Some(call.clone()));
+        assert_eq!(answered(&mute, Some("ten minutes")), muting);
+        assert_eq!(answered(&mute, None), ("Muting.".to_owned(), Some(call)));
+        let failure = ("Sorry, I could not do that.".to_owned(), None);
+        assert_eq!(answered(&Plan::Missing, None), failure);
+        assert_eq!(answered(&Plan::Unclear, Some("half an hour")), failure);
     }
 
     /// AC-20.5-3.

@@ -748,7 +748,9 @@ impl Conversation {
             Decision::Ask { question, pending } => {
                 (Route::Ask, None, question, Some(pending.clone()))
             }
-            Decision::Train { .. } | Decision::Timer(_) => unreachable!("replaced before dispatch"),
+            Decision::Train { .. } | Decision::Timer(_) | Decision::Mute(_) => {
+                unreachable!("replaced before dispatch")
+            }
         };
         let response = self.spoken(chosen.clone());
         let decided = Decided {
@@ -998,7 +1000,8 @@ impl Conversation {
 
     /// The decision for `prediction` with its Plex title matched (`titled`) of `request` in the
     /// current hot cache and pools, a `not_in_library` reply when the title has no match, a reply
-    /// with the fresh prefetched answer of `prefetched` or `prefetched_fetch`.
+    /// with the fresh prefetched answer of `prefetched` or `prefetched_fetch`. A `Mute` defers to
+    /// System Two.
     fn decide(&self, prediction: &Prediction, request: &Request) -> Decision {
         if let Some(text) = self.prefetched(prediction, request) {
             return stored_reply(text);
@@ -1019,6 +1022,9 @@ impl Conversation {
             self.threshold,
             rng,
         );
+        if let Decision::Mute(_) = decision {
+            return decide::defer(request, &pools, rng);
+        }
         match self.prefetched_fetch(&decision, request) {
             Some(text) => stored_reply(text),
             None => decision,
@@ -1145,7 +1151,9 @@ impl Conversation {
                 job: Job::Llm(text),
             } => (filler, self.deferred(text, area, request, first, address)),
             Decision::Ask { question, .. } => self.ask(question, request),
-            Decision::Train { .. } | Decision::Timer(_) => unreachable!("replaced before dispatch"),
+            Decision::Train { .. } | Decision::Timer(_) | Decision::Mute(_) => {
+                unreachable!("replaced before dispatch")
+            }
         };
         let Chosen { text, pool, index } = chosen;
         self.backfill.record_use(pool, index);
