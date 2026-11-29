@@ -16,7 +16,7 @@ This specification uses ASD-STE100 Simplified Technical English (STE).
 | `00-overview.md` | This file: the specification format, technical names, goals, examples and the phase index. |
 | `01-architecture.md` | Layers, ports, the System One model, decisions, latency budget, crates, files, configuration, machines, the reference house and the change map. |
 | `02-rules.md` | Code rules, Python rules, test rules, Quint rules, proof rules, PR rules and the required checks. |
-| `phase-00.md` to `phase-20.md` | One file for each phase. |
+| `phase-00.md` to `phase-21.md` | One file for each phase. |
 
 `CLAUDE.md` at the repository root holds the working rules for code changes. It must agree with `02-rules.md`.
 
@@ -226,3 +226,4 @@ Each line is one PR. The work order follows the rows of this table, not the phas
 | [16 System Model](phase-16.md) | 16.1 System Quint model · 16.1b Newest request at handle · 16.2 System conformance · 16.2b System conformance of model swaps · 16.2c System conformance of calls and announces · 16.3 Composed Quint model · 16.4 Composed conformance · 16.4b Composed conformance of training runs |
 | [19 Voice Timers](phase-19.md) | 19.1 Timer Quint model · 19.2 Timer durations · 19.3 Time left · 19.4 Timer table · 19.4b Timer candidates · 19.4c Timer plan · 19.5 Timer intents · 19.6 Timer answers · 19.6b Timer questions · 19.7 Timer events · 19.7b Timer inputs · 19.8 Timer store · 19.9 Timer start rules · 19.9b Timer desk · 19.9c Timer requests · 19.9e Timer start guard · 19.9d Timer waits · 19.10 Timer ring · 19.10b Timer stop · 19.11 Early stop commit · 19.12 Timer conformance · 19.12b Timer ring model · 19.13 Mirror Quint model · 19.14 Assist commands · 19.15 Mirror rules · 19.16 Timer LED ring · 19.17 Satellite restart mirror · 19.18 Mirror conformance |
 | [20 Stop and Mute](phase-20.md) | 20.1 Stop route · 20.2 Satellite work · 20.3 Stop pauses the music · 20.4 Mute Quint model · 20.5 Mute plan · 20.6 Mute intent · 20.7 Mute desk · 20.8 Timed unmute · 20.8b Training hold · 20.9 Mute store · 20.10 Mute conformance · 20.11 Unmute in the Jarvis tab |
+| [21 TV Resume and Rewind](phase-21.md) | 21.1 TV resume and rewind · 21.2 Bare resume |
