@@ -603,6 +603,7 @@ pub fn training(holdout: f64, models: &Path) -> (Training, Arc<FakeTrainer>) {
         models: Arc::new(FakeModels::default()),
         stop: watch::Sender::default(),
         status: watch::Sender::default(),
+        mutes: mute_desk(&watch::channel(StateCache::default()).1),
     };
     (training, trainer)
 }

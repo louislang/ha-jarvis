@@ -1583,6 +1583,18 @@ type Started = (
 /// The timer and the mute desks of an app and the receiver of its timer changes.
 type Timing = (Desks, UnboundedReceiver<TimerInput>);
 
+/// The house and the mute desk, which a local training run holds.
+type House = (Arc<dyn Home>, Arc<MuteDesk>);
+
+/// The house, the live models, the sender of the error text of a failed `restore` and the
+/// [`Shared`] of a training run.
+type Pausing = (
+    House,
+    Arc<LiveModels>,
+    watch::Sender<Option<String>>,
+    Shared,
+);
+
 /// The hot cache, its announce queues, the pools task, the habit task and the timing of an app.
 type Synced = (
     watch::Receiver<StateCache>,
@@ -2024,7 +2036,7 @@ async fn start_app_with(
     let loaded = load_models(
         config,
         &reasoner,
-        (&queues, &timers.0.timers),
+        (&queues, &timers.0),
         &home,
         &cache,
         &catalog,
@@ -2104,8 +2116,8 @@ fn start_background(
 /// The recorder of the utterances of `listener` on the log of `config` with the training trigger,
 /// its log writer task, the review of the log with the activation of `checks`, and the receiver
 /// of the error text of a failed `restore`. Starts the training trigger on the log with
-/// `reasoner`, `catalog`, the hot cache `cache`, the `RunPod` trainer of `checks`, the house
-/// `home` and the live models `models`, and the learned intent check of [`start_checks`] with the
+/// `reasoner`, `catalog`, the hot cache `cache`, the `RunPod` trainer of `checks`, the house and
+/// the mute desk `house` and the live models `models`, and the learned intent check of [`start_checks`] with the
 /// plugin tools, the activation and the request habits of `checks`. Also gives the two check tasks and the
 /// [`Shared`] of the trigger.
 ///
@@ -2119,7 +2131,7 @@ fn start_log(
     reasoner: &Arc<dyn Reasoner>,
     cache: &watch::Receiver<StateCache>,
     ((runpod, tools), learn): Activated,
-    (home, models): (Arc<dyn Home>, Arc<LiveModels>),
+    (house, models): (House, Arc<LiveModels>),
 ) -> anyhow::Result<(Recorder, Logged)> {
     let (log, last_id) = open_log(config)?;
     let (stop, stopped) = watch::channel(None);
@@ -2131,7 +2143,7 @@ fn start_log(
         catalog,
         cache,
         runpod,
-        (home, models, stop, shared.clone()),
+        (house, models, stop, shared.clone()),
     )?;
     let (recorded, writer) = recorder(config, listener, &log, last_id, &trigger)?;
     let (checks, review) = start_checks(
@@ -2237,9 +2249,9 @@ fn recorder(
 /// The training trigger of `config` with the backoff `train.failure_backoff_s`, the process
 /// trainer, the `RunPod` trainer `runpod`, the ONNX loader, the stores of `train.state`,
 /// `train.generated` and `learn.file`, the system time, `reasoner`, `log`, `catalog`, the hot
-/// cache `cache`, the house `home`, the live models `models`, whose classifier the run swaps, and
-/// `stop`, which gets the error text of a failed `restore`. The run and the trigger use the status
-/// and the activity of `shared`.
+/// cache `cache`, the house `home` and the mute desk `mutes`, the live models `models`, whose
+/// classifier the run swaps, and `stop`, which gets the error text of a failed `restore`. The run
+/// and the trigger use the status and the activity of `shared`.
 ///
 /// # Errors
 ///
@@ -2251,12 +2263,7 @@ fn trigger(
     catalog: &Arc<Catalog>,
     cache: &watch::Receiver<StateCache>,
     runpod: Option<Arc<dyn Trainer>>,
-    (home, models, stop, shared): (
-        Arc<dyn Home>,
-        Arc<LiveModels>,
-        watch::Sender<Option<String>>,
-        Shared,
-    ),
+    ((home, mutes), models, stop, shared): Pausing,
 ) -> anyhow::Result<Arc<Trigger>> {
     let train = &config.train;
     let training = Training {
@@ -2277,6 +2284,7 @@ fn trigger(
         models,
         stop,
         status: shared.status,
+        mutes,
     };
     Ok(Arc::new(Trigger::new(
         Arc::new(training),
@@ -2421,10 +2429,11 @@ fn system_two(config: &Config, reasoner: Arc<dyn Reasoner>, plugins: Arc<Plugins
 }
 
 /// The live models of `config`, then the listener on their STT and voice embedder, which predicts
-/// with their System One model, sees the dialogs of `queues` and the rings of `timers` and warms
+/// with their System One model, sees the dialogs of `queues` and the rings of `desks` and warms
 /// `reasoner`, the
 /// [`activation`] on their TTS, and the recorder of [`start_log`]. Starts the training trigger and
-/// the learned intent check with `checks`, `home`, the live models and the [`activation`].
+/// the learned intent check with `checks`, `home`, the mute desk of `desks`, the live models and
+/// the [`activation`].
 ///
 /// # Errors
 ///
@@ -2432,7 +2441,7 @@ fn system_two(config: &Config, reasoner: Arc<dyn Reasoner>, plugins: Arc<Plugins
 async fn load_models(
     config: &Config,
     reasoner: &Arc<dyn Reasoner>,
-    (queues, timers): (&Arc<Queues>, &Arc<TimerDesk>),
+    (queues, desks): (&Arc<Queues>, &Desks),
     home: &Arc<dyn Home>,
     cache: &watch::Receiver<StateCache>,
     catalog: &Arc<Catalog>,
@@ -2450,7 +2459,7 @@ async fn load_models(
         classifier,
         Arc::clone(reasoner),
         queues,
-        timers,
+        &desks.timers,
     );
     let recorded = start_log(
         config,
@@ -2459,9 +2468,15 @@ async fn load_models(
         reasoner,
         cache,
         checks,
-        (Arc::clone(home), Arc::clone(&models)),
+        held(home, desks, &models),
     )?;
     Ok((models, listener, activation, recorded))
+}
+
+/// The house `home` with the mute desk of `desks`, and `models`, for a training run.
+fn held(home: &Arc<dyn Home>, desks: &Desks, models: &Arc<LiveModels>) -> (House, Arc<LiveModels>) {
+    let house = (Arc::clone(home), Arc::clone(&desks.mutes));
+    (house, Arc::clone(models))
 }
 
 /// The load of [`load_sessions`] of `config`.

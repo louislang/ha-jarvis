@@ -24,6 +24,7 @@ use crate::Config;
 use crate::CurrentClassifier;
 use crate::TrainConfig;
 use crate::app::background;
+use crate::app::mute::MuteDesk;
 use crate::domain::catalog;
 use crate::domain::catalog::Catalog;
 use crate::domain::feedback::Interaction;
@@ -237,6 +238,8 @@ pub struct Training {
     pub stop: watch::Sender<Option<String>>,
     /// The sender of the status channel, which shows a local run.
     pub status: watch::Sender<Status>,
+    /// The mute desk, whose timed mutes end only after a local run.
+    pub mutes: Arc<MuteDesk>,
 }
 
 impl Training {
@@ -285,7 +288,8 @@ impl Training {
     }
 
     /// The result of the local trainer for `set`, with the satellites muted and the models
-    /// released. Restores the models and unmutes the same satellites after it.
+    /// released. Restores the models and unmutes the same satellites after it. Holds the mute desk
+    /// from before it reads the switches to after it unmutes them.
     /// The status is `training` during it.
     ///
     /// # Errors
@@ -296,6 +300,7 @@ impl Training {
         run_id: &str,
         set: &TrainingSet,
     ) -> anyhow::Result<anyhow::Result<PathBuf>> {
+        let hold = self.mutes.hold().await;
         let switches = state_cache::mute_switches(&self.cache.borrow());
         for satellite in &switches.missing {
             tracing::warn!("the satellite {} has no mute switch", satellite.0);
@@ -306,6 +311,7 @@ impl Training {
         let local = self.trainer.train(run_id, set).await;
         let restored = self.models.restore().await;
         self.switch("turn_off", muted).await;
+        drop(hold);
         self.show(State::Training, State::Online);
         if let Err(error) = &restored {
             self.stop.send_replace(Some(format!("{error:#}")));
@@ -2036,6 +2042,61 @@ mod tests {
             };
             quint_connect::runner::run_test(TrainingDriver::new(runpod), config)?;
         }
+        Ok(())
+    }
+    /// The run of `swap` of `old` with a mute desk on its house and clock, and the hot cache of
+    /// the desk and the run.
+    fn muting(old: &Arc<FakeClassifier>) -> (Harness, watch::Sender<StateCache>) {
+        let (cache, receiver) = watch::channel(StateCache::load(fakes::house()));
+        let harness = edited(old, |training| {
+            let (home, clock) = (Arc::clone(&training.home), Arc::clone(&training.clock));
+            training.mutes = Arc::new(MuteDesk::new(home, clock, receiver.clone()));
+            training.cache = receiver;
+        });
+        script(&harness, old, Ok(()));
+        fakes::switch_kitchen(&cache, "on", 1);
+        (harness, cache)
+    }
+
+    /// AC-20.8b-1.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_8b_1_a_local_run_holds_the_end() -> anyhow::Result<()> {
+        let (harness, _cache) = muting(&classifier(&[]));
+        fakes::mute_kitchen(&harness.training.mutes, Some("ten minutes")).await?;
+        let local = harness.trainer.gate.lock().await;
+        let task = started(&harness).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        assert_eq!(harness.home.calls(), [], "unmuted during the run");
+        drop(local);
+        task.await??;
+        settle().await;
+        assert_eq!(harness.home.calls(), [kitchen("turn_off")]);
+        Ok(())
+    }
+
+    /// AC-20.8b-2.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_8b_2_a_local_run_waits_for_the_unmute() -> anyhow::Result<()> {
+        let (harness, cache) = muting(&classifier(&[]));
+        fakes::mute_kitchen(&harness.training.mutes, Some("ten minutes")).await?;
+        let unmute = harness.home.delay();
+        tokio::time::sleep(Duration::from_secs(601)).await;
+        let training = Arc::clone(&harness.training);
+        let task = tokio::spawn(async move { training.run().await });
+        settle().await;
+        unmute
+            .send(())
+            .map_err(|()| anyhow::anyhow!("the call ended"))?;
+        settle().await;
+        assert_eq!(
+            harness.home.calls(),
+            [kitchen("turn_off")],
+            "muted before `off`"
+        );
+        fakes::switch_kitchen(&cache, "off", 700);
+        task.await??;
+        let calls = ["turn_off", "turn_on", "turn_off"].map(kitchen);
+        assert_eq!(harness.home.calls(), calls);
         Ok(())
     }
 }
