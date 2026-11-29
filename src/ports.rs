@@ -26,6 +26,7 @@ use crate::domain::feedback::Spoken;
 use crate::domain::learn::LearnedIntent;
 use crate::domain::learn::PluginRequest;
 use crate::domain::model::Prediction;
+use crate::domain::mute::Mute;
 use crate::domain::speaker::Person;
 use crate::domain::speaker::Source;
 use crate::domain::speech::Audio;
@@ -501,6 +502,16 @@ pub trait TimerStore: Send + Sync {
 
     /// Saves `timers` instead of the saved table.
     async fn save(&self, timers: &Timers) -> anyhow::Result<()>;
+}
+
+/// The saved timed mutes.
+#[async_trait]
+pub trait MuteStore: Send + Sync {
+    /// The saved mutes, or none when none are saved.
+    async fn load(&self) -> anyhow::Result<Vec<Mute>>;
+
+    /// Saves `mutes` instead of the saved mutes.
+    async fn save(&self, mutes: &[Mute]) -> anyhow::Result<()>;
 }
 
 /// The driving port that the web server calls to review the logged interactions.

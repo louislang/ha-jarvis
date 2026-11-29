@@ -2050,7 +2050,7 @@ mod tests {
         let (cache, receiver) = watch::channel(StateCache::load(fakes::house()));
         let harness = edited(old, |training| {
             let (home, clock) = (Arc::clone(&training.home), Arc::clone(&training.clock));
-            training.mutes = Arc::new(MuteDesk::new(home, clock, receiver.clone()));
+            training.mutes = fakes::mute_desk_on(home, clock, &receiver);
             training.cache = receiver;
         });
         script(&harness, old, Ok(()));

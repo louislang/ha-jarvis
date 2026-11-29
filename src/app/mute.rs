@@ -22,6 +22,7 @@ use crate::domain::state::ServiceCall;
 use crate::domain::state_cache::StateCache;
 use crate::ports::Clock;
 use crate::ports::Home;
+use crate::ports::MuteStore;
 
 /// The longest wait for the hot cache to show the state of a mute switch call.
 pub const MUTE_WAIT: Duration = Duration::from_secs(5);
@@ -38,23 +39,38 @@ pub struct MuteDesk {
     mutes: tokio::sync::Mutex<BTreeMap<String, Mute>>,
     /// True while a local training run holds the desk.
     held: watch::Sender<bool>,
+    /// The store of the timed mutes.
+    store: Arc<dyn MuteStore>,
 }
 
 impl MuteDesk {
-    /// A desk with no timed mutes on `home`, `clock` and the hot cache `cache`.
-    #[must_use]
-    pub fn new(
+    /// A desk on `home`, `clock`, the hot cache `cache` and the timed mutes of `store`, each with
+    /// its end. Logs a failed load and starts with no mutes.
+    pub async fn new(
         home: Arc<dyn Home>,
         clock: Arc<dyn Clock>,
         cache: watch::Receiver<StateCache>,
-    ) -> Self {
-        Self {
+        store: Arc<dyn MuteStore>,
+    ) -> Arc<Self> {
+        let loaded = store.load().await.unwrap_or_else(|error| {
+            tracing::warn!("the timed mutes did not load: {error:#}");
+            Vec::new()
+        });
+        let mutes = loaded
+            .iter()
+            .map(|mute| (mute.satellite.clone(), mute.clone()));
+        let desk = Arc::new(Self {
             home,
             clock,
             cache,
-            mutes: tokio::sync::Mutex::default(),
+            mutes: tokio::sync::Mutex::new(mutes.collect()),
             held: watch::Sender::new(false),
+            store,
+        });
+        for mute in loaded {
+            tokio::spawn(Arc::clone(&desk).end(mute));
         }
+        desk
     }
 
     /// The reply to `request` from `satellite` with `pools` and `rng`: the `switch.turn_on` call
@@ -99,8 +115,8 @@ impl MuteDesk {
     }
 
     /// Keeps the mute of `satellite` on `switch` until `end` once the hot cache shows `switch`
-    /// `on`, in place of the mute of the satellite, and starts its end. A mute with no `end`
-    /// removes the mute of the satellite. Logs a switch that the hot cache does not show `on`
+    /// `on`, in place of the mute of the satellite, saves the mutes and starts its end. A mute with
+    /// no `end` removes the mute of the satellite and saves the mutes. Logs a switch that the hot cache does not show `on`
     /// within `MUTE_WAIT`, and keeps nothing.
     async fn started(
         self: &Arc<Self>,
@@ -115,6 +131,7 @@ impl MuteDesk {
         let mut mutes = self.mutes.lock().await;
         let Some(end) = end else {
             mutes.remove(&satellite);
+            self.save(&mutes).await;
             return;
         };
         let mute = Mute {
@@ -124,13 +141,28 @@ impl MuteDesk {
             updated,
         };
         mutes.insert(mute.satellite.clone(), mute.clone());
+        self.save(&mutes).await;
         tokio::spawn(Arc::clone(self).end(mute));
     }
 
-    /// Waits until the end of `mute` and until no run holds the desk. Then, under the lock,
-    /// removes `mute` while its satellite still has it, and unmutes its switch when `unmutes`
-    /// gives true.
+    /// Saves `mutes` in the store. Logs a failed save.
+    async fn save(&self, mutes: &BTreeMap<String, Mute>) {
+        let mutes: Vec<Mute> = mutes.values().cloned().collect();
+        if let Err(error) = self.store.save(&mutes).await {
+            tracing::warn!("the timed mutes did not save: {error:#}");
+        }
+    }
+
+    /// Waits until the hot cache has a state of the switch of `mute`, until the end of `mute` and
+    /// until no run holds the desk. Then, under the lock, removes and saves `mute` while its
+    /// satellite still has it, and unmutes its switch when `unmutes` gives true.
     async fn end(self: Arc<Self>, mute: Mute) {
+        let switch = mute.switch.0.as_str();
+        _ = self
+            .cache
+            .clone()
+            .wait_for(|cache| cache.states.contains_key(switch))
+            .await;
         let left = self.clock.now().duration_until(mute.end);
         tokio::time::sleep(Duration::try_from(left).unwrap_or_default()).await;
         let mut held = self.held.subscribe();
@@ -145,6 +177,7 @@ impl MuteDesk {
             return;
         }
         mutes.remove(&mute.satellite);
+        self.save(&mutes).await;
         let unmutes = mute::unmutes(&mute, &self.cache.borrow());
         if unmutes {
             self.unmute(&mute.switch).await;
@@ -240,21 +273,45 @@ mod tests {
     use crate::testing::fakes;
     use crate::testing::fakes::FakeClock;
     use crate::testing::fakes::FakeHome;
+    use crate::testing::fakes::FakeMuteStore;
 
-    /// A desk on a `FakeHome` and the reference house, with the clock at the Unix epoch.
-    fn desk() -> (Arc<FakeHome>, watch::Sender<StateCache>, Arc<MuteDesk>) {
+    /// A desk on a `FakeHome`, `store` and the hot cache `cache`, with the clock `second`s after
+    /// the Unix epoch.
+    async fn on_store(
+        store: &Arc<FakeMuteStore>,
+        cache: StateCache,
+        second: i64,
+    ) -> (Arc<FakeHome>, watch::Sender<StateCache>, Arc<MuteDesk>) {
         let home = Arc::new(FakeHome::default());
-        let (cache, receiver) = watch::channel(StateCache::load(fakes::house()));
-        let clock = Arc::new(FakeClock(Timestamp::UNIX_EPOCH));
-        let desk = MuteDesk::new(Arc::clone(&home) as _, clock, receiver);
-        (home, cache, Arc::new(desk))
+        let (cache, receiver) = watch::channel(cache);
+        let clock = Arc::new(FakeClock(Timestamp::from_second(second).expect("a time")));
+        let store = Arc::clone(store) as _;
+        let desk = MuteDesk::new(Arc::clone(&home) as _, clock, receiver, store).await;
+        (home, cache, desk)
+    }
+
+    /// A desk on a `FakeHome`, an empty store and the reference house, with the clock at the
+    /// Unix epoch.
+    async fn desk() -> (Arc<FakeHome>, watch::Sender<StateCache>, Arc<MuteDesk>) {
+        on_store(&Arc::default(), StateCache::load(fakes::house()), 0).await
+    }
+
+    /// The `switch.turn_off` call on the Kitchen mute switch.
+    fn kitchen_off() -> ServiceCall {
+        ServiceCall {
+            domain: "switch".to_owned(),
+            service: "turn_off".to_owned(),
+            target: vec!["switch.carson_kitchen_mute_microphones".to_owned()],
+            data: Map::new(),
+            return_response: false,
+        }
     }
 
     /// AC-20.8-2.
     #[tokio::test(start_paused = true)]
     async fn ac_20_8_2_a_person_wins_and_a_mute_without_duration_stays() -> anyhow::Result<()> {
         for duration in [Some("ten minutes"), None] {
-            let (home, cache, desk) = desk();
+            let (home, cache, desk) = desk().await;
             fakes::switch_kitchen(&cache, "on", 1);
             fakes::mute_kitchen(&desk, duration).await?;
             if duration.is_some() {
@@ -272,13 +329,49 @@ mod tests {
     async fn ac_20_8_3_a_switch_that_stays_off_keeps_no_mute() -> anyhow::Result<()> {
         let log = tempfile::NamedTempFile::new()?;
         let _default = tracing::dispatcher::set_default(&fakes::log_dispatch(&log)?);
-        let (home, cache, desk) = desk();
+        let (home, cache, desk) = desk().await;
         fakes::mute_kitchen(&desk, Some("ten minutes")).await?;
         fakes::switch_kitchen(&cache, "on", 6);
         tokio::time::sleep(Duration::from_secs(3600)).await;
         let text = fs::read_to_string(log.path())?;
         assert!(text.contains(" WARN "), "the log is {text:?}");
         assert_eq!(home.calls(), []);
+        Ok(())
+    }
+
+    /// AC-20.9-2.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_9_2_a_new_desk_ends_the_stored_mute() -> anyhow::Result<()> {
+        let store = Arc::new(FakeMuteStore::default());
+        let (_, cache, desk) = on_store(&store, StateCache::load(fakes::house()), 0).await;
+        fakes::switch_kitchen(&cache, "on", 1);
+        fakes::mute_kitchen(&desk, Some("ten minutes")).await?;
+        let (home, _cache, _desk) = on_store(&store, cache.borrow().clone(), 120).await;
+        tokio::time::sleep(Duration::from_millis(479_999)).await;
+        assert_eq!(home.calls(), []);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        assert_eq!(home.calls(), [kitchen_off()]);
+        Ok(())
+    }
+
+    /// AC-20.9-3.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_9_3_a_passed_end_unmutes_after_the_first_load() -> anyhow::Result<()> {
+        let mute = Mute {
+            satellite: "assist_satellite.carson_kitchen".to_owned(),
+            switch: EntityId("switch.carson_kitchen_mute_microphones".to_owned()),
+            end: Timestamp::from_second(600)?,
+            updated: Timestamp::from_second(1)?,
+        };
+        let store = Arc::new(FakeMuteStore::default());
+        store.mutes.lock().expect("no test panics").push(mute);
+        let (home, cache, _desk) = on_store(&store, StateCache::default(), 3600).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(home.calls(), []);
+        cache.send_replace(StateCache::load(fakes::house()));
+        fakes::switch_kitchen(&cache, "on", 1);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(home.calls(), [kitchen_off()]);
         Ok(())
     }
 }

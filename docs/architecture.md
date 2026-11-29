@@ -139,6 +139,7 @@ flowchart LR
     crate_adapters_sqlite --> crate
     crate_adapters_sqlite --> crate_adapters_sqlite
     crate_adapters_sqlite --> crate_domain_feedback
+    crate_adapters_sqlite --> crate_domain_mute
     crate_adapters_sqlite --> crate_domain_speaker
     crate_adapters_sqlite --> crate_domain_speech
     crate_adapters_sqlite --> crate_domain_timers
@@ -253,6 +254,7 @@ flowchart LR
     crate_domain_contracts --> crate_domain_habits
     crate_domain_contracts --> crate_domain_intent
     crate_domain_contracts --> crate_domain_learn
+    crate_domain_contracts --> crate_domain_mute
     crate_domain_contracts --> crate_domain_responses
     crate_domain_contracts --> crate_domain_speaker
     crate_domain_contracts --> crate_domain_state
@@ -339,6 +341,7 @@ flowchart LR
     crate_ports --> crate_domain_feedback
     crate_ports --> crate_domain_learn
     crate_ports --> crate_domain_model
+    crate_ports --> crate_domain_mute
     crate_ports --> crate_domain_speaker
     crate_ports --> crate_domain_speech
     crate_ports --> crate_domain_state
