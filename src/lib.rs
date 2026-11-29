@@ -2322,7 +2322,7 @@ async fn start_tasks(
 ) -> anyhow::Result<Synced> {
     let (cache, queues, inputs) = start_sync(Arc::clone(home), config);
     let (task, habits) = start_stores(config, pools, &cache)?;
-    let desks = start_desks(config, &cache).await?;
+    let desks = start_desks(config, &cache, home).await?;
     Ok((cache, queues, task, habits, (desks, inputs)))
 }
 
@@ -2549,7 +2549,8 @@ fn start_sync(
     (receiver, Arc::new(queues), inputs)
 }
 
-/// The timer desk on the log database of `config` and the mute desk on `cache`.
+/// The timer desk on the log database of `config` and the mute desk on `cache`, `home` and the
+/// system time.
 ///
 /// # Errors
 ///
@@ -2557,10 +2558,12 @@ fn start_sync(
 async fn start_desks(
     config: &Config,
     cache: &watch::Receiver<StateCache>,
+    home: &Arc<dyn Home>,
 ) -> anyhow::Result<Desks> {
     let store = Arc::new(SqliteLog::open(&config.log)?);
     let timers = TimerDesk::new(store, config.dialog.choice_similarity).await;
-    let mutes = Arc::new(MuteDesk::new(cache.clone()));
+    let clock = Arc::new(SystemClock);
+    let mutes = Arc::new(MuteDesk::new(Arc::clone(home), clock, cache.clone()));
     Ok(Desks {
         timers: Arc::new(timers),
         mutes,

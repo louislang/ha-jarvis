@@ -35,11 +35,12 @@ use crate::SpeakerConfig;
 use crate::app::background::Answers;
 use crate::app::background::Backfill;
 use crate::app::background::Habits;
+use crate::app::mute::MuteCall;
 use crate::app::mute::MuteDesk;
 use crate::app::plugins::Plugins;
 use crate::app::speech::Committed;
 use crate::app::speech::Utterances;
-use crate::app::timers::Guard;
+use crate::app::timers::Guard as TimerGuard;
 use crate::app::timers::RING_INTERVAL;
 use crate::app::timers::RINGS;
 use crate::app::timers::Ring;
@@ -268,6 +269,24 @@ pub fn start_writer(log: Arc<dyn InteractionLog>) -> (UnboundedSender<Write>, Jo
         }
     });
     (writer, task)
+}
+
+/// The guard of the call of a decision.
+enum Guard {
+    /// The guard of a timer call.
+    Timer(TimerGuard),
+    /// The `switch.turn_on` call of a mute.
+    Mute(MuteCall),
+}
+
+impl Guard {
+    /// The result of `call`, which makes the call of the decision, through the guard.
+    async fn made(self, call: impl Future<Output = anyhow::Result<()>>) -> anyhow::Result<()> {
+        match self {
+            Self::Timer(guard) => guard.made(call).await,
+            Self::Mute(mute) => mute.made(call).await,
+        }
+    }
 }
 
 /// The desks that decide the timer and the mute requests.
@@ -697,8 +716,8 @@ impl Conversation {
 
     /// The decision for `prediction` of `request` (`started`) in `turn`, with a `Timer` as the
     /// decision of the timer desk for the satellite of `heard` at its time, and the guard of its
-    /// call, and a `Mute` as the decision of the mute desk (`muted`). `None` for a `Stop` turn
-    /// whose decision is not a `Reply`.
+    /// call, and a `Mute` as the decision of the mute desk and its call (`muted`). `None` for a
+    /// `Stop` turn whose decision is not a `Reply`.
     async fn timed(
         &self,
         prediction: &Prediction,
@@ -712,24 +731,26 @@ impl Conversation {
         }
         let request = match decision {
             Decision::Timer(request) => request,
-            Decision::Mute(request) => return Some((self.muted(&request, heard).await, None)),
+            Decision::Mute(request) => return Some(self.muted(&request, heard).await),
             decision => return Some((decision, None)),
         };
         let (satellite, pools) = (heard.satellite.clone(), self.pools.load());
         let timers = &self.timers;
         let timed = timers.decide(&request, satellite, heard.time, &pools, &self.rng);
-        Some(timed.await)
+        let (decision, guard) = timed.await;
+        Some((decision, guard.map(Guard::Timer)))
     }
 
     /// The decision of the mute desk for `request` on the satellite of `heard`, after it stops the
-    /// rings there.
-    async fn muted(&self, request: &MuteRequest, heard: &Heard) -> Decision {
+    /// rings there, and the guard of its call.
+    async fn muted(&self, request: &MuteRequest, heard: &Heard) -> (Decision, Option<Guard>) {
         let satellite = heard.satellite.as_deref();
         if let Some(satellite) = satellite {
             self.timers.stop(satellite).await;
         }
         let pools = self.pools.load();
-        self.mutes.decide(request, satellite, &pools, &self.rng)
+        let (decision, call) = self.mutes.decide(request, satellite, &pools, &self.rng);
+        (decision, call.map(Guard::Mute))
     }
 
     /// `decision`, with a `Train` as a `Reply` with its reply when `voice` of the trigger starts a
@@ -2728,6 +2749,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::fs;
     use std::path::Path;
+    use std::slice;
     use std::thread;
     use std::time::Duration;
 
@@ -7059,6 +7081,37 @@ mod tests {
         });
         assert_eq!(in_the_kitchen(&conversation, "mute").await?, failure);
         assert_eq!(home.calls(), []);
+        Ok(())
+    }
+    /// `pausing` on `home` with a mute desk on `home`, whose classifier gives `mute` with the
+    /// duration "ten minutes".
+    fn muting(home: &Arc<FakeHome>) -> anyhow::Result<(watch::Sender<StateCache>, Conversation)> {
+        let (cache, mut conversation) = pausing(home, &Arc::default(), &[])?;
+        let classifier = FakeClassifier::default();
+        let (name, value) = ("duration".to_owned(), "ten minutes".to_owned());
+        let (ranked, slots) = (vec![("mute".to_owned(), 0.9)], vec![Slot { name, value }]);
+        classifier.script(Prediction { ranked, slots });
+        let current = CurrentClassifier::new(FIXTURE.to_owned(), Arc::new(classifier));
+        let clock = Arc::new(FakeClock(Timestamp::UNIX_EPOCH));
+        let desk = MuteDesk::new(Arc::clone(home) as _, clock, cache.subscribe());
+        (conversation.classifier, conversation.mutes) = (Arc::new(current), Arc::new(desk));
+        Ok((cache, conversation))
+    }
+
+    /// AC-20.8-1.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_8_1_timed_mute_ends_after_its_duration() -> anyhow::Result<()> {
+        let home = Arc::new(FakeHome::default());
+        let (cache, conversation) = muting(&home)?;
+        fakes::switch_kitchen(&cache, "on", 1);
+        let reply = in_the_kitchen(&conversation, "mute for ten minutes").await?;
+        assert_eq!(reply, "Muting for ten minutes.");
+        tokio::time::sleep(Duration::from_millis(599_999)).await;
+        let on = service("switch", "turn_on", KITCHEN_MUTE);
+        assert_eq!(home.calls(), slice::from_ref(&on), "unmuted before the end");
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        let off = service("switch", "turn_off", KITCHEN_MUTE);
+        assert_eq!(home.calls(), [on, off]);
         Ok(())
     }
 }
