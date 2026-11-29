@@ -3119,9 +3119,16 @@ mod tests {
         }
     }
 
-    /// The `seek_position` of the `tv_skip` call from the Office when the TV is in `state` at the
-    /// media position 600, updated 60 s before `Timestamp::UNIX_EPOCH`.
-    fn seek(state: &str) -> Value {
+    /// The `seek_position` of the `label` call with `slots` from the Office when the TV is in
+    /// `state` at the media position `position`.
+    fn seek(label: &str, slots: &[(&str, &str)], state: &str, position: u32) -> Value {
+        let cache = tv_at(state, position);
+        data(played_in(label, slots, "office", &cache))["seek_position"].clone()
+    }
+
+    /// The reference house with the TV in `state` at the media position `position`, updated 60 s
+    /// before `Timestamp::UNIX_EPOCH`.
+    fn tv_at(state: &str, position: u32) -> StateCache {
         let mut snapshot = house();
         let tv = snapshot
             .states
@@ -3131,12 +3138,10 @@ mod tests {
         tv.state = state.to_owned();
         let updated = Value::from("1969-12-31T23:59:00.000000+00:00");
         tv.attributes
-            .insert("media_position".to_owned(), Value::from(600));
+            .insert("media_position".to_owned(), Value::from(position));
         tv.attributes
             .insert("media_position_updated_at".to_owned(), updated);
-        let cache = StateCache::load(snapshot);
-        let decision = decided_at(&catalog(), "tv_skip", "office", &cache);
-        data(decision)["seek_position"].clone()
+        StateCache::load(snapshot)
     }
 
     /// AC-18.10-1.
@@ -3151,13 +3156,13 @@ mod tests {
     /// AC-18.10-2.
     #[test]
     fn ac_18_10_2_tv_skip_seeks_30_s_past_the_paused_position() {
-        assert_eq!(seek("paused"), Value::from(630.0));
+        assert_eq!(seek("tv_skip", &[], "paused", 600), Value::from(630.0));
     }
 
     /// AC-18.10-3.
     #[test]
     fn ac_18_10_3_tv_skip_adds_the_time_since_the_update_while_playing() {
-        assert_eq!(seek("playing"), Value::from(690.0));
+        assert_eq!(seek("tv_skip", &[], "playing", 600), Value::from(690.0));
     }
 
     /// AC-18.10-4.
@@ -3173,6 +3178,58 @@ mod tests {
     #[test]
     fn ac_18_10_5_tv_skip_without_a_position_defers() {
         assert_eq!(played("tv_skip", &[], "office"), deferral(""));
+    }
+
+    /// AC-21.1-2.
+    #[test]
+    fn ac_21_1_2_tv_resume_plays_the_tv() {
+        let call = called(played("tv_resume", &[], "office"));
+        assert_eq!(call, on_tv("media_play"));
+    }
+
+    /// AC-21.1-3.
+    #[test]
+    fn ac_21_1_3_tv_rewind_goes_back_30_s_or_the_spoken_time() {
+        let durations = [
+            (None, 570.0),
+            (Some("two minutes"), 480.0),
+            (Some("ten seconds"), 590.0),
+        ];
+        for (duration, expected) in durations {
+            let slots: Vec<(&str, &str)> = duration
+                .map(|text| ("duration", text))
+                .into_iter()
+                .collect();
+            let position = seek("tv_rewind", &slots, "paused", 600);
+            assert_eq!(
+                position.as_f64(),
+                Some(expected),
+                "{duration:?} gives {position}"
+            );
+        }
+    }
+
+    /// AC-21.1-4.
+    #[test]
+    fn ac_21_1_4_tv_rewind_adds_the_time_since_the_update_while_playing() {
+        let position = seek("tv_rewind", &[], "playing", 600);
+        assert_eq!(position.as_f64(), Some(630.0), "seek position {position}");
+    }
+
+    /// AC-21.1-5.
+    #[test]
+    fn ac_21_1_5_tv_rewind_stops_at_the_start() {
+        let position = seek("tv_rewind", &[], "paused", 20);
+        assert_eq!(position.as_f64(), Some(0.0), "seek position {position}");
+    }
+
+    /// AC-21.1-6.
+    #[test]
+    fn ac_21_1_6_tv_rewind_without_a_position_or_duration_defers() {
+        assert_eq!(played("tv_rewind", &[], "office"), deferral(""));
+        let slots = [("duration", "half an hour")];
+        let decision = played_in("tv_rewind", &slots, "office", &tv_at("paused", 600));
+        assert_eq!(decision, deferral(""));
     }
 
     /// AC-18.12-1.

@@ -136,6 +136,12 @@ responses = ['{% for t in timers %}{% if t.timer %}The {{ t.timer }} timer{% els
 [pools.mute]
 responses = ["{% if duration %}Muting for {{ duration }}.{% else %}Muting.{% endif %}"]
 
+[pools.tv_resume]
+responses = ["Resuming the TV.", "Right away, {{ address }}.", "I will resume the TV for you, {{ address }}."]
+
+[pools.tv_rewind]
+responses = ["Rewinding.", "Right away, {{ address }}.", "Going back for you, {{ address }}."]
+
 [pools.filler]
 responses = ["I will check on that for you.", "Let me look into that.", "One moment."]
 

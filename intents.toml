@@ -369,3 +369,22 @@ name = "mute"
 kind = "mute"
 examples = ["mute", "be quiet", "mute for [ten minutes](duration)", "be quiet for [an hour](duration)", "mute until i unmute", "mute the microphone", "stop listening", "mute yourself for [thirty minutes](duration)"]
 optional = ["duration"]
+
+[[intent]]
+name = "tv_resume"
+kind = "command"
+examples = ["resume the tv", "unpause the tv", "resume the show", "resume the movie", "unpause the movie", "start the tv again"]
+service = "media_player.media_play"
+target = "entity"
+entity = "media_player.living_room"
+
+[[intent]]
+name = "tv_rewind"
+kind = "command"
+examples = ["rewind", "go back", "rewind the tv", "rewind the show", "rewind [ten seconds](duration)", "go back [two minutes](duration)", "rewind the movie [thirty seconds](duration)", "go back [one minute](duration) on the tv"]
+optional = ["duration"]
+verbs = ["Rewind"]
+service = "media_player.media_seek"
+target = "entity"
+entity = "media_player.living_room"
+data = { seek_position = "{{ [entity.position - (duration | seconds if duration else 30), 0] | max }}" }
