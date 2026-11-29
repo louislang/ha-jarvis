@@ -268,12 +268,27 @@ impl Drop for Hold {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::mem;
+    use std::path::Path;
+
+    use anyhow::Context as _;
+    use futures::channel::oneshot;
+    use quint_connect::Driver;
+    use quint_connect::State as ModelState;
+    use quint_connect::Step;
+    use quint_connect::quint_run;
+    use quint_connect::switch;
+    use rand::SeedableRng;
+    use serde::Deserialize;
+    use tokio::runtime::Runtime;
 
     use super::*;
+    use crate::domain::state::State;
     use crate::testing::fakes;
     use crate::testing::fakes::FakeClock;
     use crate::testing::fakes::FakeHome;
     use crate::testing::fakes::FakeMuteStore;
+    use crate::testing::fakes::SetClock;
 
     /// A desk on a `FakeHome`, `store` and the hot cache `cache`, with the clock `second`s after
     /// the Unix epoch.
@@ -373,5 +388,316 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1)).await;
         assert_eq!(home.calls(), [kitchen_off()]);
         Ok(())
+    }
+
+    /// The model satellites, their satellites and their mute switches.
+    const SATELLITES: [(&str, &str, &str); 2] = [
+        (
+            "s1",
+            "assist_satellite.carson_kitchen",
+            "switch.carson_kitchen_mute_microphones",
+        ),
+        (
+            "s2",
+            "assist_satellite.carson_office",
+            "switch.carson_office_mute_microphones",
+        ),
+    ];
+
+    /// The virtual time of one model tick.
+    const TICK: i64 = 60;
+
+    /// The model state of `mute.qnt` that the conformance test compares.
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct MuteModel {
+        /// True for each model satellite whose switch is `on`.
+        on: BTreeMap<String, bool>,
+        /// The end tick of the timed mute of each model satellite.
+        #[serde(deserialize_with = "live_ends")]
+        mute: BTreeMap<String, i64>,
+    }
+
+    /// A timed mute of the model.
+    #[derive(Deserialize)]
+    struct ModelMute {
+        /// False for no mute.
+        live: bool,
+        /// The end tick.
+        end: i64,
+    }
+
+    /// The end tick of each live mute of the model.
+    fn live_ends<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<String, i64>, D::Error> {
+        let mutes: BTreeMap<String, ModelMute> = BTreeMap::deserialize(deserializer)?;
+        let live = mutes.into_iter().filter(|(_, mute)| mute.live);
+        Ok(live
+            .map(|(satellite, mute)| (satellite, mute.end))
+            .collect())
+    }
+
+    impl ModelState<MuteDriver> for MuteModel {
+        /// The switches of the hot cache and the timed mutes of the desk.
+        fn from_driver(driver: &MuteDriver) -> anyhow::Result<Self> {
+            let mutes = driver.desk.mutes.try_lock()?;
+            let (mut on, mut ends) = (BTreeMap::new(), BTreeMap::new());
+            for (model, satellite, switch) in SATELLITES {
+                on.insert(model.to_owned(), driver.is_on(switch));
+                let end = mutes.get(satellite).map(|mute| mute.end.as_second() / TICK);
+                ends.extend(end.map(|end| (model.to_owned(), end)));
+            }
+            Ok(Self { on, mute: ends })
+        }
+    }
+
+    /// A paused runtime. Its drop ends the tasks of its desk.
+    fn paused() -> Runtime {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.enable_time().start_paused(true).build();
+        runtime.expect("the runtime builds")
+    }
+
+    /// A desk in `runtime` on `home`, `clock`, `cache` and `store`.
+    fn open(
+        runtime: &Runtime,
+        home: &Arc<FakeHome>,
+        clock: &Arc<SetClock>,
+        cache: &watch::Sender<StateCache>,
+        store: &Arc<FakeMuteStore>,
+    ) -> Arc<MuteDesk> {
+        let (home, clock, store) = (Arc::clone(home), Arc::clone(clock), Arc::clone(store));
+        runtime.block_on(MuteDesk::new(home, clock, cache.subscribe(), store))
+    }
+
+    /// Replays `mute.qnt` against `MuteDesk`, as the conversation use case, as HA and as training.
+    struct MuteDriver {
+        /// The paused runtime of the desk. A restart replaces it.
+        runtime: Runtime,
+        /// The house, which records the calls and holds each mute call.
+        home: Arc<FakeHome>,
+        /// The time of the model tick.
+        clock: Arc<SetClock>,
+        /// The hot cache.
+        cache: watch::Sender<StateCache>,
+        /// The store of the timed mutes.
+        store: Arc<FakeMuteStore>,
+        /// The desk.
+        desk: Arc<MuteDesk>,
+        /// The pools of the replies.
+        pools: Pools,
+        /// The gate of the held mute call of each model satellite.
+        gates: BTreeMap<String, oneshot::Sender<()>>,
+        /// The hold of the training run.
+        hold: Option<Hold>,
+        /// The switches that the training run turned `on`.
+        trained: Vec<&'static str>,
+        /// The model tick.
+        now: i64,
+        /// The `last_updated` second of the last switch change.
+        stamp: i64,
+        /// The number of calls that HA applied.
+        seen: usize,
+    }
+
+    impl MuteDriver {
+        /// A driver with both switches `off`, no calls and no mutes.
+        fn new() -> Self {
+            let catalog = crate::load_catalog(Path::new("intents.toml")).expect("a catalog");
+            let pools = crate::load_pools(Path::new("responses.toml"), &catalog).expect("pools");
+            let (runtime, home) = (paused(), Arc::new(FakeHome::default()));
+            let clock = Arc::new(SetClock(Mutex::new(Timestamp::UNIX_EPOCH)));
+            let (cache, _) = watch::channel(StateCache::load(fakes::house()));
+            let store = Arc::new(FakeMuteStore::default());
+            let desk = open(&runtime, &home, &clock, &cache, &store);
+            let mut driver = Self {
+                runtime,
+                home,
+                clock,
+                cache,
+                store,
+                desk,
+                pools,
+                gates: BTreeMap::new(),
+                hold: None,
+                trained: Vec::new(),
+                now: 0,
+                stamp: 0,
+                seen: 0,
+            };
+            for (_, _, switch) in SATELLITES {
+                driver.change(switch, "off");
+            }
+            driver
+        }
+
+        /// True when the hot cache shows `switch` `on`.
+        fn is_on(&self, switch: &str) -> bool {
+            self.cache.borrow().states[switch].state == "on"
+        }
+
+        /// Gives `switch` the state `state` with a new `last_updated` in the hot cache.
+        fn change(&mut self, switch: &str, state: &str) {
+            self.stamp += 1;
+            let updated = Timestamp::from_second(self.stamp).expect("a time");
+            self.cache.send_modify(|cache| {
+                let mut changed = State::clone(&cache.states[switch]);
+                (changed.state, changed.last_updated) = (state.to_owned(), updated);
+                cache.states.insert(Arc::from(switch), Arc::new(changed));
+            });
+        }
+
+        /// Runs the desk until each task waits, as HA turns `off` the switch of each
+        /// `switch.turn_off` call.
+        fn settle(&mut self) {
+            loop {
+                let wait = async { tokio::time::sleep(Duration::from_millis(1)).await };
+                self.runtime.block_on(wait);
+                let calls = self.home.calls();
+                let offs = calls[self.seen..]
+                    .iter()
+                    .filter(|call| call.service == "turn_off");
+                let switches: Vec<String> = offs.flat_map(|call| call.target.clone()).collect();
+                self.seen = calls.len();
+                if switches.is_empty() {
+                    return;
+                }
+                for switch in switches {
+                    if self.is_on(&switch) {
+                        self.change(&switch, "off");
+                    }
+                }
+            }
+        }
+
+        /// A mute request on the model satellite `model`, for `LENGTH` when `timed`. `FakeHome`
+        /// holds its call.
+        fn voice_mute(&mut self, model: &str, timed: bool) -> anyhow::Result<()> {
+            let (_, satellite, _) = names(model);
+            let request = MuteRequest {
+                intent: "mute".to_owned(),
+                duration: timed.then(|| "two minutes".to_owned()),
+                transcript: String::new(),
+            };
+            let rng = Mutex::new(StdRng::seed_from_u64(1));
+            let decided = self
+                .desk
+                .decide(&request, Some(satellite), &self.pools, &rng);
+            let (
+                Decision::Reply {
+                    call: Some(call), ..
+                },
+                Some(mute),
+            ) = decided
+            else {
+                anyhow::bail!("the mute of {model} made no call");
+            };
+            self.gates.insert(model.to_owned(), self.home.delay());
+            let home = Arc::clone(&self.home);
+            self.runtime
+                .spawn(mute.made(async move { home.call(call).await.map(drop) }));
+            self.settle();
+            Ok(())
+        }
+
+        /// The held mute call of the model satellite `model` succeeds, and the switch is `on`.
+        fn call_done(&mut self, model: &str) -> anyhow::Result<()> {
+            let (_, _, switch) = names(model);
+            if !self.is_on(switch) {
+                self.change(switch, "on");
+            }
+            let gate = self.gates.remove(model).context("no held call")?;
+            gate.send(())
+                .map_err(|()| anyhow::anyhow!("the call of {model} ended"))?;
+            self.settle();
+            Ok(())
+        }
+
+        /// The held mute call of the model satellite `model` fails.
+        fn call_failed(&mut self, model: &str) {
+            self.gates.remove(model);
+            self.settle();
+        }
+
+        /// A person flips the switch of the model satellite `model`.
+        fn press(&mut self, model: &str) {
+            let (_, _, switch) = names(model);
+            let state = if self.is_on(switch) { "off" } else { "on" };
+            self.change(switch, state);
+            self.settle();
+        }
+
+        /// One tick of virtual time passes.
+        fn tick(&mut self) {
+            self.now += 1;
+            *self.clock.0.lock().expect("no test panics") =
+                Timestamp::from_second(self.now * TICK).expect("a time");
+            let tick = Duration::from_secs(TICK.unsigned_abs());
+            self.runtime
+                .block_on(async { tokio::time::sleep(tick).await });
+            self.settle();
+        }
+
+        /// A training run holds the desk and turns `on` each switch that is `off`.
+        fn train_start(&mut self) {
+            self.hold = Some(self.runtime.block_on(self.desk.hold()));
+            for (_, _, switch) in SATELLITES {
+                if !self.is_on(switch) {
+                    self.change(switch, "on");
+                    self.trained.push(switch);
+                }
+            }
+            self.settle();
+        }
+
+        /// The training run turns `off` each switch that it turned `on`, then drops its hold.
+        fn train_end(&mut self) {
+            for switch in mem::take(&mut self.trained) {
+                if self.is_on(switch) {
+                    self.change(switch, "off");
+                }
+            }
+            self.hold = None;
+            self.settle();
+        }
+
+        /// A new desk on the same store. The held calls and the tasks of the old desk end.
+        fn restart(&mut self) {
+            self.runtime = paused();
+            self.gates.clear();
+            let (home, clock, cache) = (&self.home, &self.clock, &self.cache);
+            self.desk = open(&self.runtime, home, clock, cache, &self.store);
+            self.settle();
+        }
+    }
+
+    /// The model name, the satellite and the mute switch of the model satellite `model`.
+    fn names(model: &str) -> (&'static str, &'static str, &'static str) {
+        let found = SATELLITES.into_iter().find(|names| names.0 == model);
+        found.expect("a model satellite")
+    }
+
+    impl Driver for MuteDriver {
+        type State = MuteModel;
+
+        fn step(&mut self, step: &Step) -> anyhow::Result<()> {
+            switch!(step {
+                init => *self = Self::new(),
+                voiceMute(s: String, timed: bool) => self.voice_mute(&s, timed)?,
+                callDone(s: String) => self.call_done(&s)?,
+                callFailed(s: String) => self.call_failed(&s),
+                press(s: String) => self.press(&s),
+                tick => self.tick(),
+                trainStart => self.train_start(),
+                trainEnd => self.train_end(),
+                restart => self.restart(),
+            })
+        }
+    }
+
+    /// AC-20.10-1. `quint_run` replays 100 traces by default.
+    #[quint_run(spec = "quint/mute.qnt", max_steps = 30, seed = "1")]
+    fn ac_20_10_1_conformance() -> impl Driver {
+        MuteDriver::new()
     }
 }
