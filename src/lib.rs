@@ -31,6 +31,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use clap::error::ErrorKind;
 use futures::future::BoxFuture;
+use futures::future::OptionFuture;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -888,20 +889,13 @@ struct Controller {
 
 impl Controller {
     /// The control of `config` on `shared`. Sets the message of the last rollback.
-    fn new(
-        config: PathBuf,
-        Shared {
-            status,
-            activity,
-            mutes,
-        }: Shared,
-    ) -> Self {
+    fn new(config: PathBuf, shared: Shared) -> Self {
         let message = adapters::settings::rolled_back(&config);
-        status.send_modify(|status| status.message = message);
+        shared.status.send_modify(|status| status.message = message);
         Self {
-            status,
-            activity,
-            mutes,
+            status: shared.status,
+            activity: shared.activity,
+            mutes: shared.mutes,
             restart: Notify::new(),
             config,
         }
@@ -980,18 +974,12 @@ impl Control for Controller {
     }
 
     async fn mutes(&self) -> Vec<Muted> {
-        let Some(mutes) = &self.mutes else {
-            return Vec::new();
-        };
-        mutes.ends().await
+        let ends = self.mutes.as_ref().map(|mutes| mutes.ends());
+        OptionFuture::from(ends).await.unwrap_or_default()
     }
 
     async fn unmute(&self, satellite: &str) -> Result<(), Refusal> {
-        let training = self
-            .activity
-            .lock()
-            .is_ok_and(|now| *now == Activity::Training);
-        if training {
+        if matches!(self.activity.lock().as_deref(), Ok(Activity::Training)) {
             return Err(Refusal::Busy);
         }
         let mutes = self.mutes.as_ref().ok_or(Refusal::Missing)?;
@@ -4680,36 +4668,41 @@ mod tests {
         json!({ "satellite": satellite, "name": format!("Carson {name} Assist Satellite"), "until": until })
     }
 
+    /// The body of `GET api/mutes` on the server at `url`.
+    async fn get_mutes(url: &str) -> anyhow::Result<Value> {
+        let request = reqwest::Client::new().get(format!("{url}mutes"));
+        Ok(request.bearer_auth("token").send().await?.json().await?)
+    }
+
     /// AC-20.11-1. The clock runs, so the end of the mute does not pass during the request.
+    /// A change of the switch removes the end.
     #[tokio::test]
     async fn ac_20_11_1_mutes_give_the_muted_satellites_and_their_ends() -> anyhow::Result<()> {
         let (cache, desk) = mute_desk(&Arc::default());
         fakes::switch_kitchen(&cache, "on", 1);
         fakes::mute_kitchen(&desk, Some("ten minutes")).await?;
         let url = serve_shared(Activity::Idle, desk).await?;
-        let request = reqwest::Client::new().get(format!("{url}mutes"));
-        let mutes: Value = request.bearer_auth("token").send().await?.json().await?;
+        let mutes = get_mutes(&url).await?;
         let expected = [
             muted_room("bedroom", "Bedroom", None),
             muted_room("kitchen", "Kitchen", Some("1970-01-01T00:10:00Z")),
             muted_room("living_room", "Living Room", None),
         ];
         assert_eq!(mutes, json!(expected));
+        fakes::switch_kitchen(&cache, "on", 120);
+        assert_eq!(get_mutes(&url).await?[1]["until"], Value::Null);
         Ok(())
     }
 
-    /// The status of `POST api/unmute` of `satellite` with `activity` while the Kitchen switch is
-    /// `on`, and the service and the targets of each call of `FakeHome`.
-    async fn post_unmute(
-        activity: Activity,
-        satellite: &str,
-    ) -> anyhow::Result<(u16, Vec<String>)> {
+    /// The status of `POST api/unmute` of the satellite `entity` with `activity` while the Kitchen
+    /// switch is `on`, and the service and the targets of each call of `FakeHome`.
+    async fn post_unmute(activity: Activity, entity: &str) -> anyhow::Result<(u16, Vec<String>)> {
         let home = Arc::default();
         let (cache, desk) = mute_desk(&home);
         fakes::switch_kitchen(&cache, "on", 1);
         let url = serve_shared(activity, desk).await?;
         let request = reqwest::Client::new().post(format!("{url}unmute"));
-        let body = json!({ "satellite": satellite });
+        let body = json!({ "satellite": entity });
         let response = request.bearer_auth("token").json(&body).send().await?;
         let calls = home.calls().into_iter();
         let calls = calls.map(|call| format!("{} {}", call.service, call.target.concat()));

@@ -188,7 +188,7 @@ impl MuteDesk {
     }
 
     /// The satellites that the hot cache shows muted, each with its name and the end of its timed
-    /// voice mute.
+    /// voice mute while that end still unmutes.
     pub async fn ends(&self) -> Vec<Muted> {
         let mutes = self.mutes.lock().await;
         let cache = self.cache.borrow();
@@ -198,20 +198,28 @@ impl MuteDesk {
         let ends = entities.map(|entity| Muted {
             satellite: entity.entity_id.clone(),
             name: entity.name.clone(),
-            until: mutes.get(&entity.entity_id.0).map(|mute| mute.end),
+            until: mutes
+                .get(&entity.entity_id.0)
+                .filter(|mute| mute::unmutes(mute, &cache))
+                .map(|mute| mute.end),
         });
         ends.collect()
     }
 
-    /// Turns off the mute switch of `satellite` in the hot cache as [`Self::unmute`] does. The
-    /// changed `last_updated` ends a timed mute of the satellite without a second call.
+    /// Turns off the mute switch of `satellite` as [`Self::unmute`] does, under the lock of `hold`.
+    /// The changed `last_updated` ends a timed mute of the satellite without a second call.
     ///
     /// # Errors
     ///
-    /// `Missing` when the satellite has no mute switch.
+    /// `Missing` when the satellite has no mute switch, `Busy` while a training run holds the desk.
     pub async fn release(&self, satellite: &str) -> Result<(), Refusal> {
         let switch = state_cache::mute_switch(&self.cache.borrow(), satellite);
-        self.unmute(&switch.ok_or(Refusal::Missing)?).await;
+        let switch = switch.ok_or(Refusal::Missing)?;
+        let _mutes = self.mutes.lock().await;
+        if *self.held.borrow() {
+            return Err(Refusal::Busy);
+        }
+        self.unmute(&switch).await;
         Ok(())
     }
 
@@ -396,6 +404,25 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(479_999)).await;
         assert_eq!(home.calls(), []);
         tokio::time::sleep(Duration::from_millis(2)).await;
+        assert_eq!(home.calls(), [kitchen_off()]);
+        Ok(())
+    }
+
+    /// AC-20.11-2. A hold waits for a running release, and a release after the hold is `Busy`.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_11_2_a_release_and_a_hold_exclude_each_other() -> anyhow::Result<()> {
+        let (home, _cache, desk) = desk().await;
+        let (gate, releasing, holding) = (home.delay(), Arc::clone(&desk), Arc::clone(&desk));
+        let kitchen = "assist_satellite.carson_kitchen";
+        let release = tokio::spawn(async move { releasing.release(kitchen).await });
+        tokio::task::yield_now().await;
+        let hold = tokio::spawn(async move { holding.hold().await });
+        tokio::task::yield_now().await;
+        assert!(!hold.is_finished(), "the hold waits for the release");
+        _ = gate.send(());
+        assert_eq!(release.await?, Ok(()));
+        let _hold = hold.await?;
+        assert_eq!(desk.release(kitchen).await, Err(Refusal::Busy));
         assert_eq!(home.calls(), [kitchen_off()]);
         Ok(())
     }
