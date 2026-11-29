@@ -411,14 +411,8 @@ pub fn muted(cache: &StateCache) -> Vec<EntityId> {
 )]
 fn is_muted(cache: &StateCache, entity: &Entity) -> bool {
     let id = entity.entity_id.0.as_str();
-    if !StateCache::in_domain(id, "assist_satellite") {
-        return false;
-    }
-    let switch = mute_switch(cache, id);
-    proof! {
-        lemma_switch_on(*cache, id@, switch);
-    }
-    matches!(switch, Some(switch)
+    StateCache::in_domain(id, "assist_satellite")
+        && matches!(mute_switch(cache, id), Some(switch)
         if matches!(cache.states.get(switch.0.as_str()), Some(state) if state.state.as_str() == "on"))
 }
 
@@ -817,33 +811,6 @@ pub open spec fn missing_list(cache: StateCache, missing: Seq<EntityId>, count: 
         ==> missing_among(cache, #[trigger] missing[position], count)
     &&& forall|index: int| 0 <= index < count && unswitched(cache, #[trigger] cache.entities@[index])
         ==> missing.contains(cache.entities@[index].entity_id)
-}
-
-/// The mute switch that `mute_switch` gives for `satellite` decides `switch_on`, because a
-/// satellite has one first entity and its device one first mute switch.
-pub proof fn lemma_switch_on(cache: StateCache, satellite: Seq<char>, switch: Option<EntityId>)
-    requires
-        match switch {
-            Some(id) => satellite_switch(cache, satellite, id),
-            None => forall|index: int| #[trigger] first(cache.entities@, satellite, index)
-                ==> !switchable(cache, cache.entities@[index]),
-        },
-    ensures
-        switch_on(cache, satellite) == (switch matches Some(id) && on(cache, id)),
-{
-    let entities = cache.entities@;
-    if switch_on(cache, satellite) {
-        let other = choose|other: EntityId| satellite_switch(cache, satellite, other) && on(cache, other);
-        let index = choose|index: int| first(entities, satellite, index)
-            && (entities[index].device_id matches Some(device) && switch_among(cache, device@, other));
-        let device = entities[index].device_id->Some_0;
-        let at = choose|at: int| first_switch(entities, device@, at) && other == entities[at].entity_id;
-        if let Some(id) = switch {
-            let found = choose|found: int| first(entities, satellite, found)
-                && (entities[found].device_id matches Some(device) && switch_among(cache, device@, id));
-            let near = choose|near: int| first_switch(entities, device@, near) && id == entities[near].entity_id;
-        }
-    }
 }
 
 /// Unwrapping after an insert is an insert of the unwrapped state.

@@ -662,10 +662,8 @@ mod tests {
     #[tokio::test]
     async fn ac_20_11_3_page_lists_the_mutes_and_posts_the_unmute() -> anyhow::Result<()> {
         let api = start(Arc::new(review()?), ONLINE).await?;
-        let html = reqwest::get(api.trim_end_matches("api/"))
-            .await?
-            .text()
-            .await?;
+        let page = reqwest::get(api.trim_end_matches("api/")).await?;
+        let html = page.text().await?;
         for element in [r#"<section id="mutes">"#, "'api/mutes'", "'api/unmute'"] {
             assert!(html.contains(element), "the page has no {element}");
         }

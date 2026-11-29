@@ -118,8 +118,7 @@
   }
   .mark-good[aria-pressed="true"] { color: var(--success-color); background: color-mix(in srgb, var(--success-color) 15%, transparent); border-color: transparent; }
   .mark-bad[aria-pressed="true"] { color: var(--error-color); background: color-mix(in srgb, var(--error-color) 15%, transparent); border-color: transparent; }
-  .mute { display: flex; align-items: center; gap: 8px; }
-  .mute .name { flex: 1; }
+  .mute { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   #more { display: block; margin: 0 auto; }
   #more[hidden] { display: none; }
   #save { border: 0; background: var(--primary-color); color: var(--text-primary-color); }
@@ -585,9 +584,10 @@
 
   followTheme();
   loadSettings();
-  const poll = () => Promise.all([showStatus(), showMutes()]);
-  poll();
-  setInterval(poll, 5000);
+  showStatus();
+  setInterval(showStatus, 5000);
+  showMutes();
+  setInterval(showMutes, 5000);
   loadProposals();
   start();
 </script>
