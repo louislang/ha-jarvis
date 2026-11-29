@@ -25,6 +25,7 @@ use futures::channel::oneshot;
 use futures::stream::BoxStream;
 use jiff::SignedDuration;
 use jiff::Timestamp;
+use rand::rngs::StdRng;
 use rubato::Fft;
 use rubato::FixedSync;
 use rubato::Resampler;
@@ -77,6 +78,7 @@ use crate::domain::learn::LearnedIntent;
 use crate::domain::learn::LearnedStatus;
 use crate::domain::learn::PluginRequest;
 use crate::domain::model::Prediction;
+use crate::domain::mute::MuteRequest;
 use crate::domain::speaker::Person;
 use crate::domain::speech::Audio;
 use crate::domain::state::EntityId;
@@ -155,11 +157,63 @@ pub(crate) fn timer_desk() -> Arc<TimerDesk> {
 /// The desks of `timer_desk` and a mute desk on `cache`.
 #[must_use]
 pub(crate) fn desks(cache: &watch::Receiver<StateCache>) -> Desks {
-    let mutes = Arc::new(MuteDesk::new(cache.clone()));
     Desks {
         timers: timer_desk(),
-        mutes,
+        mutes: mute_desk(cache),
     }
+}
+
+/// A mute desk on a `FakeHome` and `cache`, with the clock at the Unix epoch.
+fn mute_desk(cache: &watch::Receiver<StateCache>) -> Arc<MuteDesk> {
+    let clock = Arc::new(FakeClock(Timestamp::UNIX_EPOCH));
+    let home = Arc::new(FakeHome::default());
+    Arc::new(MuteDesk::new(home, clock, cache.clone()))
+}
+
+/// Gives the mute switch of the Kitchen satellite the state `state`, changed at `second`, in
+/// `cache`.
+///
+/// # Panics
+///
+/// `cache` has no such switch, or `second` is not a valid time.
+pub(crate) fn switch_kitchen(cache: &watch::Sender<StateCache>, state: &str, second: i64) {
+    let switch = "switch.carson_kitchen_mute_microphones";
+    cache.send_modify(|cache| {
+        let mut changed = State::clone(&cache.states[switch]);
+        changed.state = state.to_owned();
+        changed.last_updated = Timestamp::from_second(second).expect("a time");
+        cache.states.insert(Arc::from(switch), Arc::new(changed));
+    });
+}
+
+/// Decides a mute of the Kitchen satellite for `duration` on `desk`, and gives the decision a
+/// call that succeeds.
+///
+/// # Errors
+///
+/// The pools do not load, or the decision has no call.
+pub(crate) async fn mute_kitchen(
+    desk: &Arc<MuteDesk>,
+    duration: Option<&str>,
+) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use rand::SeedableRng;
+
+    let catalog = crate::load_catalog(Path::new("intents.toml"))?;
+    let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
+    let request = MuteRequest {
+        intent: "mute".to_owned(),
+        duration: duration.map(str::to_owned),
+        transcript: String::new(),
+    };
+    let rng = Mutex::new(StdRng::seed_from_u64(1));
+    let (_, call) = desk.decide(
+        &request,
+        Some("assist_satellite.carson_kitchen"),
+        &pools,
+        &rng,
+    );
+    call.context("no mute call")?.made(async { Ok(()) }).await
 }
 
 /// A dispatcher that writes the `info` events to `log`.

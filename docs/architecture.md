@@ -196,7 +196,9 @@ flowchart LR
     crate_app_mute --> crate_domain_decide
     crate_app_mute --> crate_domain_mute
     crate_app_mute --> crate_domain_responses
+    crate_app_mute --> crate_domain_state
     crate_app_mute --> crate_domain_state_cache
+    crate_app_mute --> crate_ports
     crate_app_plugins --> crate
     crate_app_plugins --> crate_app_plugins
     crate_app_plugins --> crate_domain_decide
