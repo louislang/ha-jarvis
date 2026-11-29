@@ -1,4 +1,4 @@
-//! `InteractionLog` and `TimerStore` with SQLite.
+//! `InteractionLog`, `TimerStore` and `MuteStore` with SQLite.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -10,28 +10,32 @@ use rusqlite::OptionalExtension;
 use rusqlite::Params;
 use rusqlite::params;
 use rusqlite::types::FromSql;
+use serde::de::DeserializeOwned;
 
 use crate::LogConfig;
 use crate::domain::feedback::Deferred;
 use crate::domain::feedback::Interaction;
 use crate::domain::feedback::Mark;
+use crate::domain::mute::Mute;
 use crate::domain::speaker::Source;
 use crate::domain::speech::Audio;
 use crate::domain::timers::Timers;
 use crate::ports::Change;
 use crate::ports::Filter;
 use crate::ports::InteractionLog;
+use crate::ports::MuteStore;
 use crate::ports::Page;
 use crate::ports::TimerStore;
 
 /// The migration steps of the schema. The step at index `n` moves the schema from version `n` to
 /// version `n + 1`.
-const STEPS: [&str; 4] = [
+const STEPS: [&str; 5] = [
     "CREATE TABLE interactions (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, record TEXT NOT NULL, audio BLOB)",
     "CREATE TABLE marks (interaction INTEGER NOT NULL, mark TEXT NOT NULL)",
     "ALTER TABLE interactions ADD COLUMN speaker TEXT; ALTER TABLE interactions ADD COLUMN source TEXT; \
     ALTER TABLE interactions ADD COLUMN embedding BLOB",
     "CREATE TABLE timers (id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
+    "CREATE TABLE mutes (id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
 ];
 
 /// The JSON record of an interaction with its marks, in the order that they were stored, and its
@@ -124,6 +128,17 @@ impl SqliteLog {
             Ok(work(&connection)?)
         })
         .await?
+    }
+
+    /// The JSON record that `query` selects, or the default value when it selects no row.
+    async fn saved<T: DeserializeOwned + Default>(&self, query: &'static str) -> anyhow::Result<T> {
+        let record: Option<String> = self
+            .run(move |connection| connection.query_row(query, [], |row| row.get(0)).optional())
+            .await?;
+        Ok(match record {
+            Some(record) => serde_json::from_str(&record)?,
+            None => T::default(),
+        })
     }
 
     /// The interactions with their marks that `clauses` select with `values`.
@@ -315,19 +330,25 @@ impl InteractionLog for SqliteLog {
 #[async_trait]
 impl TimerStore for SqliteLog {
     async fn load(&self) -> anyhow::Result<Timers> {
-        let query = "SELECT record FROM timers WHERE id = 0";
-        let record: Option<String> = self
-            .run(move |connection| connection.query_row(query, [], |row| row.get(0)).optional())
-            .await?;
-        Ok(match record {
-            Some(record) => serde_json::from_str(&record)?,
-            None => Timers::default(),
-        })
+        self.saved("SELECT record FROM timers WHERE id = 0").await
     }
 
     async fn save(&self, timers: &Timers) -> anyhow::Result<()> {
         let replace = "INSERT OR REPLACE INTO timers (id, record) VALUES (0, ?1)";
         self.execute(replace, (serde_json::to_string(timers)?,))
+            .await
+    }
+}
+
+#[async_trait]
+impl MuteStore for SqliteLog {
+    async fn load(&self) -> anyhow::Result<Vec<Mute>> {
+        self.saved("SELECT record FROM mutes WHERE id = 0").await
+    }
+
+    async fn save(&self, mutes: &[Mute]) -> anyhow::Result<()> {
+        let replace = "INSERT OR REPLACE INTO mutes (id, record) VALUES (0, ?1)";
+        self.execute(replace, (serde_json::to_string(mutes)?,))
             .await
     }
 }
@@ -499,7 +520,7 @@ mod tests {
     fn ac_12_4_3_open_creates_the_database() -> anyhow::Result<()> {
         let (_log, folder) = log();
         let path = folder.path().join("jarvis.db");
-        assert_eq!(version(&path)?, 4);
+        assert_eq!(version(&path)?, STEPS.len());
         let connection = Connection::open(path)?;
         let count: u32 =
             connection.query_row("SELECT count(*) FROM interactions", [], |row| row.get(0))?;
@@ -512,11 +533,11 @@ mod tests {
     fn ac_12_4_4_newer_schema_is_an_error() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
         let config = config(&folder);
-        Connection::open(&config.database)?.pragma_update(None, "user_version", 5)?;
+        Connection::open(&config.database)?.pragma_update(None, "user_version", 6)?;
         let Err(error) = SqliteLog::open(&config) else {
             panic!("a newer schema opens");
         };
-        let expected = "the schema version 5 of the database is newer than the version 4 of Jarvis";
+        let expected = "the schema version 6 of the database is newer than the version 5 of Jarvis";
         assert_eq!(error.to_string(), expected);
         Ok(())
     }
@@ -623,7 +644,7 @@ mod tests {
         stored(&config.database, 1, &unspoken(7))?;
         let log = SqliteLog::open(&config)?;
         assert_eq!(log.get(7).await?, Some(unspoken(7)));
-        assert_eq!(version(&config.database)?, 4);
+        assert_eq!(version(&config.database)?, STEPS.len());
         Ok(())
     }
 
@@ -636,7 +657,7 @@ mod tests {
         let log = SqliteLog::open(&config)?;
         assert_eq!(log.get(7).await?, Some(unspoken(7)));
         assert_eq!(log.embedding(7).await?, None);
-        assert_eq!(version(&config.database)?, 4);
+        assert_eq!(version(&config.database)?, STEPS.len());
         Ok(())
     }
 
@@ -843,10 +864,10 @@ mod tests {
     #[tokio::test]
     async fn ac_19_8_1_new_adapter_loads_the_saved_table() -> anyhow::Result<()> {
         let (log, folder) = log();
-        log.save(&Timers::default()).await?;
-        log.save(&timers()).await?;
+        TimerStore::save(&log, &Timers::default()).await?;
+        TimerStore::save(&log, &timers()).await?;
         let reopened = SqliteLog::open(&config(&folder))?;
-        assert_eq!(reopened.load().await?, timers());
+        assert_eq!(TimerStore::load(&reopened).await?, timers());
         Ok(())
     }
 
@@ -854,11 +875,37 @@ mod tests {
     #[tokio::test]
     async fn ac_19_8_2_timers_keep_the_interactions() -> anyhow::Result<()> {
         let (log, _folder) = log();
-        assert_eq!(log.load().await?, Timers::default());
+        assert_eq!(TimerStore::load(&log).await?, Timers::default());
         log.append(interaction(7), None).await?;
-        log.save(&timers()).await?;
-        assert_eq!(log.load().await?, timers());
+        TimerStore::save(&log, &timers()).await?;
+        assert_eq!(TimerStore::load(&log).await?, timers());
         assert_eq!(log.list(Filter::All, PAGE).await?, [interaction(7)]);
+        Ok(())
+    }
+
+    /// Timed mutes of the Kitchen and the Office satellites.
+    fn mutes() -> Vec<Mute> {
+        let mute = |satellite: &str, second: i64| Mute {
+            satellite: format!("assist_satellite.carson_{satellite}"),
+            switch: EntityId(format!("switch.carson_{satellite}_mute_microphones")),
+            end: Timestamp::from_second(second + 600).expect("a time"),
+            updated: Timestamp::from_second(second).expect("a time"),
+        };
+        vec![mute("kitchen", 1), mute("office", 2)]
+    }
+
+    /// AC-20.9-1.
+    #[tokio::test]
+    async fn ac_20_9_1_new_adapter_loads_the_saved_mutes() -> anyhow::Result<()> {
+        let (log, folder) = log();
+        assert_eq!(MuteStore::load(&log).await?, []);
+        log.append(interaction(7), None).await?;
+        TimerStore::save(&log, &timers()).await?;
+        MuteStore::save(&log, &mutes()).await?;
+        let reopened = SqliteLog::open(&config(&folder))?;
+        assert_eq!(MuteStore::load(&reopened).await?, mutes());
+        assert_eq!(TimerStore::load(&reopened).await?, timers());
+        assert_eq!(reopened.list(Filter::All, PAGE).await?, [interaction(7)]);
         Ok(())
     }
 }

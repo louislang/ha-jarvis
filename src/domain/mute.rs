@@ -2,6 +2,8 @@
 
 use jiff::Timestamp;
 use rand::rngs::StdRng;
+use serde::Deserialize;
+use serde::Serialize;
 use serde_json::Value;
 use vstd::prelude::*;
 
@@ -43,8 +45,7 @@ pub enum Plan {
 }
 
 /// A timed voice mute.
-#[verus_verify]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Mute {
     /// The satellite of the request.
     pub satellite: String,

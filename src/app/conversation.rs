@@ -7093,8 +7093,8 @@ mod tests {
         classifier.script(Prediction { ranked, slots });
         let current = CurrentClassifier::new(FIXTURE.to_owned(), Arc::new(classifier));
         let clock = Arc::new(FakeClock(Timestamp::UNIX_EPOCH));
-        let desk = MuteDesk::new(Arc::clone(home) as _, clock, cache.subscribe());
-        (conversation.classifier, conversation.mutes) = (Arc::new(current), Arc::new(desk));
+        let desk = fakes::mute_desk_on(Arc::clone(home) as _, clock, &cache.subscribe());
+        (conversation.classifier, conversation.mutes) = (Arc::new(current), desk);
         Ok((cache, conversation))
     }
 

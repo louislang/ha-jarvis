@@ -63,6 +63,7 @@ use crate::domain::learn::Learned;
 use crate::domain::learn::LearnedIntent;
 use crate::domain::learn::LearnedKind;
 use crate::domain::learn::LearnedStatus;
+use crate::domain::mute::Mute;
 use crate::domain::responses::Pool;
 use crate::domain::responses::Response;
 use crate::domain::speaker::PersonTrackers;
@@ -238,6 +239,10 @@ pub struct ExTimer(Timer);
 /// The timer table.
 #[verifier::external_type_specification]
 pub struct ExTimers(Timers);
+
+/// A timed voice mute.
+#[verifier::external_type_specification]
+pub struct ExMute(Mute);
 
 /// An entity filter of `select`.
 #[verifier::external_type_specification]

@@ -2564,8 +2564,8 @@ fn start_sync(
     (receiver, Arc::new(queues), inputs)
 }
 
-/// The timer desk on the log database of `config` and the mute desk on `cache`, `home` and the
-/// system time.
+/// The timer desk and the mute desk on the log database of `config`, the mute desk also on
+/// `cache`, `home` and the system time.
 ///
 /// # Errors
 ///
@@ -2576,9 +2576,9 @@ async fn start_desks(
     home: &Arc<dyn Home>,
 ) -> anyhow::Result<Desks> {
     let store = Arc::new(SqliteLog::open(&config.log)?);
-    let timers = TimerDesk::new(store, config.dialog.choice_similarity).await;
+    let timers = TimerDesk::new(Arc::clone(&store) as _, config.dialog.choice_similarity).await;
     let clock = Arc::new(SystemClock);
-    let mutes = Arc::new(MuteDesk::new(Arc::clone(home), clock, cache.clone()));
+    let mutes = MuteDesk::new(Arc::clone(home), clock, cache.clone(), store).await;
     Ok(Desks {
         timers: Arc::new(timers),
         mutes,

@@ -78,6 +78,7 @@ use crate::domain::learn::LearnedIntent;
 use crate::domain::learn::LearnedStatus;
 use crate::domain::learn::PluginRequest;
 use crate::domain::model::Prediction;
+use crate::domain::mute::Mute;
 use crate::domain::mute::MuteRequest;
 use crate::domain::speaker::Person;
 use crate::domain::speech::Audio;
@@ -105,6 +106,7 @@ use crate::ports::Listening;
 use crate::ports::MediaLibrary;
 use crate::ports::ModelLoader;
 use crate::ports::Models;
+use crate::ports::MuteStore;
 use crate::ports::Page;
 use crate::ports::Partial;
 use crate::ports::Plugin;
@@ -166,8 +168,17 @@ pub(crate) fn desks(cache: &watch::Receiver<StateCache>) -> Desks {
 /// A mute desk on a `FakeHome` and `cache`, with the clock at the Unix epoch.
 fn mute_desk(cache: &watch::Receiver<StateCache>) -> Arc<MuteDesk> {
     let clock = Arc::new(FakeClock(Timestamp::UNIX_EPOCH));
-    let home = Arc::new(FakeHome::default());
-    Arc::new(MuteDesk::new(home, clock, cache.clone()))
+    mute_desk_on(Arc::new(FakeHome::default()), clock, cache)
+}
+
+/// A mute desk on `home`, `clock`, `cache` and an empty `FakeMuteStore`.
+pub(crate) fn mute_desk_on(
+    home: Arc<dyn Home>,
+    clock: Arc<dyn Clock>,
+    cache: &watch::Receiver<StateCache>,
+) -> Arc<MuteDesk> {
+    let store = Arc::new(FakeMuteStore::default());
+    futures::executor::block_on(MuteDesk::new(home, clock, cache.clone(), store))
 }
 
 /// Gives the mute switch of the Kitchen satellite the state `state`, changed at `second`, in
@@ -1353,6 +1364,28 @@ impl TimerStore for FakeTimerStore {
     async fn save(&self, timers: &Timers) -> anyhow::Result<()> {
         anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "no database");
         *lock(&self.timers) = timers.clone();
+        Ok(())
+    }
+}
+
+/// A `MuteStore` in memory that keeps the last saved mutes and can fail `save`.
+#[derive(Default)]
+pub struct FakeMuteStore {
+    /// The last saved mutes.
+    pub mutes: Mutex<Vec<Mute>>,
+    /// True when `save` fails.
+    pub fail: AtomicBool,
+}
+
+#[async_trait]
+impl MuteStore for FakeMuteStore {
+    async fn load(&self) -> anyhow::Result<Vec<Mute>> {
+        Ok(lock(&self.mutes).clone())
+    }
+
+    async fn save(&self, mutes: &[Mute]) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "no database");
+        *lock(&self.mutes) = mutes.to_vec();
         Ok(())
     }
 }
