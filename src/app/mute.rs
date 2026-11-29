@@ -19,10 +19,13 @@ use crate::domain::mute::Plan;
 use crate::domain::responses::Pools;
 use crate::domain::state::EntityId;
 use crate::domain::state::ServiceCall;
+use crate::domain::state_cache;
 use crate::domain::state_cache::StateCache;
 use crate::ports::Clock;
 use crate::ports::Home;
 use crate::ports::MuteStore;
+use crate::ports::Muted;
+use crate::ports::Refusal;
 
 /// The longest wait for the hot cache to show the state of a mute switch call.
 pub const MUTE_WAIT: Duration = Duration::from_secs(5);
@@ -182,6 +185,34 @@ impl MuteDesk {
         if unmutes {
             self.unmute(&mute.switch).await;
         }
+    }
+
+    /// The satellites that the hot cache shows muted, each with its name and the end of its timed
+    /// voice mute.
+    pub async fn ends(&self) -> Vec<Muted> {
+        let mutes = self.mutes.lock().await;
+        let cache = self.cache.borrow();
+        let satellites = state_cache::muted(&cache);
+        let entities = cache.entities.iter();
+        let entities = entities.filter(|entity| satellites.contains(&entity.entity_id));
+        let ends = entities.map(|entity| Muted {
+            satellite: entity.entity_id.clone(),
+            name: entity.name.clone(),
+            until: mutes.get(&entity.entity_id.0).map(|mute| mute.end),
+        });
+        ends.collect()
+    }
+
+    /// Turns off the mute switch of `satellite` in the hot cache as [`Self::unmute`] does. The
+    /// changed `last_updated` ends a timed mute of the satellite without a second call.
+    ///
+    /// # Errors
+    ///
+    /// `Missing` when the satellite has no mute switch.
+    pub async fn release(&self, satellite: &str) -> Result<(), Refusal> {
+        let switch = state_cache::mute_switch(&self.cache.borrow(), satellite);
+        self.unmute(&switch.ok_or(Refusal::Missing)?).await;
+        Ok(())
     }
 
     /// Calls `switch.turn_off` on `switch`, then waits until the hot cache shows it `off`, for at
