@@ -36,6 +36,8 @@ pub struct MuteDesk {
     cache: watch::Receiver<StateCache>,
     /// The timed mutes by satellite.
     mutes: tokio::sync::Mutex<BTreeMap<String, Mute>>,
+    /// True while a local training run holds the desk.
+    held: watch::Sender<bool>,
 }
 
 impl MuteDesk {
@@ -51,6 +53,7 @@ impl MuteDesk {
             clock,
             cache,
             mutes: tokio::sync::Mutex::default(),
+            held: watch::Sender::new(false),
         }
     }
 
@@ -85,6 +88,16 @@ impl MuteDesk {
         (decision, call)
     }
 
+    /// Holds the desk for a local training run, after the end that unmutes now. No end unmutes
+    /// until the `Hold` drops.
+    pub async fn hold(self: &Arc<Self>) -> Hold {
+        let _mutes = self.mutes.lock().await;
+        self.held.send_replace(true);
+        Hold {
+            desk: Arc::clone(self),
+        }
+    }
+
     /// Keeps the mute of `satellite` on `switch` until `end` once the hot cache shows `switch`
     /// `on`, in place of the mute of the satellite, and starts its end. A mute with no `end`
     /// removes the mute of the satellite. Logs a switch that the hot cache does not show `on`
@@ -114,12 +127,20 @@ impl MuteDesk {
         tokio::spawn(Arc::clone(self).end(mute));
     }
 
-    /// Waits until the end of `mute`. Then, under the lock, removes `mute` while its satellite
-    /// still has it, and unmutes its switch when `unmutes` gives true.
+    /// Waits until the end of `mute` and until no run holds the desk. Then, under the lock,
+    /// removes `mute` while its satellite still has it, and unmutes its switch when `unmutes`
+    /// gives true.
     async fn end(self: Arc<Self>, mute: Mute) {
         let left = self.clock.now().duration_until(mute.end);
         tokio::time::sleep(Duration::try_from(left).unwrap_or_default()).await;
-        let mut mutes = self.mutes.lock().await;
+        let mut held = self.held.subscribe();
+        let mut mutes = loop {
+            _ = held.wait_for(|held| !held).await;
+            let mutes = self.mutes.lock().await;
+            if !*held.borrow() {
+                break mutes;
+            }
+        };
         if mutes.get(&mute.satellite) != Some(&mute) {
             return;
         }
@@ -194,6 +215,20 @@ impl MuteCall {
             desk.started(satellite, switch, end).await;
         }
         made
+    }
+}
+
+/// The hold of a local training run on a mute desk. Its drop lets the ends unmute.
+#[must_use]
+pub struct Hold {
+    /// The held desk.
+    desk: Arc<MuteDesk>,
+}
+
+impl Drop for Hold {
+    /// Lets the ends of the desk unmute.
+    fn drop(&mut self) {
+        self.desk.held.send_replace(false);
     }
 }
 

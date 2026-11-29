@@ -233,6 +233,7 @@ flowchart LR
     crate_app_timers --> crate_ports
     crate_app_training --> crate
     crate_app_training --> crate_app_background
+    crate_app_training --> crate_app_mute
     crate_app_training --> crate_app_training
     crate_app_training --> crate_domain_catalog
     crate_app_training --> crate_domain_feedback
