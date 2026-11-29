@@ -635,6 +635,22 @@ mod tests {
         assert_confident("lights_on", &LIGHT_COMMANDS).await
     }
 
+    /// AC-21.1-8.
+    #[tokio::test]
+    async fn ac_21_1_8_tv_resume_and_rewind_examples_give_their_intent_and_slots()
+    -> anyhow::Result<()> {
+        let intents = assert_examples("tv_re").await?;
+        let expected = BTreeSet::from(["tv_resume".to_owned(), "tv_rewind".to_owned()]);
+        assert_eq!(intents, expected);
+        Ok(())
+    }
+
+    /// AC-21.1-9.
+    #[tokio::test]
+    async fn ac_21_1_9_light_commands_stay_confident_with_tv_rewind() -> anyhow::Result<()> {
+        assert_confident("lights_on", &LIGHT_COMMANDS).await
+    }
+
     /// Field defect of 2026-11-25: a timer name with no duration went to System Two.
     #[tokio::test]
     async fn fix_a_timer_name_with_no_duration_sets_a_timer() -> anyhow::Result<()> {

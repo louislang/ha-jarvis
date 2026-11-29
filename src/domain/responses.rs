@@ -20,6 +20,7 @@ use crate::domain::catalog::Catalog;
 use crate::domain::catalog::Kind;
 use crate::domain::catalog::Target;
 use crate::domain::intent;
+use crate::domain::timers;
 
 /// The response pools by pool name.
 pub type Pools = BTreeMap<String, Pool>;
@@ -348,14 +349,38 @@ pub fn render(
     environment.render_str(template, Serde(context))
 }
 
-/// A template environment where an undefined value is an error, with the filter `number`.
+/// A template environment where an undefined value is an error, with the filters `number` and
+/// `seconds`.
 #[must_use]
 #[verus_verify]
 pub fn environment<'source>() -> Environment<'source> {
     let mut environment = Environment::new();
     environment.set_undefined_behavior(UndefinedBehavior::Strict);
     environment.add_filter("number", number);
+    environment.add_filter("seconds", seconds);
     environment
+}
+
+/// The seconds of the spoken duration `value`: 120 for "two minutes".
+///
+/// # Errors
+///
+/// `timers::duration` does not read `value`.
+#[verus_spec(result =>
+    ensures
+        match result {
+            Ok(seconds) => 1 <= seconds <= timers::LONGEST,
+            Err(_) => true,
+        },
+)]
+fn seconds(value: &str) -> Result<u32, minijinja::Error> {
+    match timers::duration(value) {
+        Some(seconds) => Ok(seconds),
+        None => Err(minijinja::Error::new(
+            ErrorKind::InvalidOperation,
+            "not a duration",
+        )),
+    }
 }
 
 /// `value` with number words as digits: "two" gives "2". Digits stay unchanged.
@@ -1400,5 +1425,33 @@ mod tests {
             assert_eq!(index, 0);
             pools = record_use(pools, "lights_on", index);
         }
+    }
+
+    /// AC-21.1-1.
+    #[test]
+    fn ac_21_1_1_seconds_of_a_spoken_duration() {
+        let durations = [
+            ("two minutes", 120),
+            ("ten seconds", 10),
+            ("30 seconds", 30),
+        ];
+        for (text, expected) in durations {
+            assert_eq!(seconds(text).ok(), Some(expected), "seconds of {text:?}");
+        }
+        for text in ["half an hour", ""] {
+            assert!(seconds(text).is_err(), "{text:?} gives an error");
+        }
+    }
+
+    /// AC-21.1-7.
+    #[test]
+    fn ac_21_1_7_tv_resume_and_rewind_are_valid() {
+        let catalog: Catalog = toml::from_str(INTENTS).expect("intents.toml is a catalog");
+        let names = ["tv_resume", "tv_rewind"];
+        let intents = catalog.intents.iter();
+        let found = intents.filter(|intent| names.contains(&intent.name.as_str()));
+        assert_eq!(found.count(), 2, "intents.toml has tv_resume and tv_rewind");
+        assert_eq!(catalog::validate_catalog(&catalog), Ok(()));
+        assert_eq!(validate(|_, _| {}), Ok(()));
     }
 }
