@@ -625,6 +625,19 @@ pub enum Refusal {
     Invalid(String),
     /// Another save restarts Jarvis, or a training run is active.
     Busy,
+    /// The satellite has no mute switch.
+    Missing,
+}
+
+/// A muted satellite in the Jarvis tab.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Muted {
+    /// The `assist_satellite` entity.
+    pub satellite: EntityId,
+    /// The name of the satellite entity.
+    pub name: String,
+    /// The end of its timed voice mute.
+    pub until: Option<Timestamp>,
 }
 
 /// What Jarvis does besides requests. Each change checks the old value.
@@ -640,6 +653,7 @@ pub enum Activity {
 }
 
 /// The driving port that the web server calls to read and control Jarvis.
+#[async_trait]
 pub trait Control: Send + Sync {
     /// The current status.
     fn status(&self) -> Status;
@@ -659,4 +673,14 @@ pub trait Control: Send + Sync {
     /// Another save runs, or the new file does not pass the checks of the start. The file does
     /// not change.
     fn save(&self, changes: BTreeMap<String, Value>) -> Result<(), Refusal>;
+
+    /// The satellites whose mute switch is `on`.
+    async fn mutes(&self) -> Vec<Muted>;
+
+    /// Turns off the mute switch of `satellite`.
+    ///
+    /// # Errors
+    ///
+    /// A training run is active, or the satellite has no mute switch.
+    async fn unmute(&self, satellite: &str) -> Result<(), Refusal>;
 }

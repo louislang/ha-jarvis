@@ -31,6 +31,7 @@ use async_trait::async_trait;
 use clap::Parser;
 use clap::error::ErrorKind;
 use futures::future::BoxFuture;
+use futures::future::OptionFuture;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use serde::Deserialize;
@@ -125,6 +126,7 @@ use crate::ports::Listening;
 use crate::ports::MediaLibrary;
 use crate::ports::ModelLoader;
 use crate::ports::Models;
+use crate::ports::Muted;
 use crate::ports::Partial;
 use crate::ports::Plugin;
 use crate::ports::PluginRequests;
@@ -851,13 +853,23 @@ pub enum Ended {
     Stop,
 }
 
-/// The status channel and the activity that the training trigger and the [`Controller`] share.
+/// The status, the activity and the mute desk that the training trigger and the [`Controller`] share.
 #[derive(Clone, Default)]
 struct Shared {
     /// The sender of the status channel.
     status: watch::Sender<Status>,
     /// What Jarvis does besides requests.
     activity: Arc<Mutex<Activity>>,
+    /// The mute desk of the app. A control without an app has none.
+    mutes: Option<Arc<MuteDesk>>,
+}
+
+/// A [`Shared`] with the mute desk of `house`.
+fn shared((_, mutes): &House) -> Shared {
+    Shared {
+        mutes: Some(Arc::clone(mutes)),
+        ..Shared::default()
+    }
 }
 
 /// The `Control` of the root: the status channel, the activity and the configuration file that
@@ -869,18 +881,21 @@ struct Controller {
     status: watch::Sender<Status>,
     /// What Jarvis does besides requests.
     activity: Arc<Mutex<Activity>>,
+    /// The mute desk of the muted satellites, if any.
+    mutes: Option<Arc<MuteDesk>>,
     /// Notified after a save.
     restart: Notify,
 }
 
 impl Controller {
     /// The control of `config` on `shared`. Sets the message of the last rollback.
-    fn new(config: PathBuf, Shared { status, activity }: Shared) -> Self {
+    fn new(config: PathBuf, shared: Shared) -> Self {
         let message = adapters::settings::rolled_back(&config);
-        status.send_modify(|status| status.message = message);
+        shared.status.send_modify(|status| status.message = message);
         Self {
-            status,
-            activity,
+            status: shared.status,
+            activity: shared.activity,
+            mutes: shared.mutes,
             restart: Notify::new(),
             config,
         }
@@ -931,6 +946,7 @@ fn invalid(error: anyhow::Error) -> Refusal {
     Refusal::Invalid(format!("{error:#}"))
 }
 
+#[async_trait]
 impl Control for Controller {
     fn status(&self) -> Status {
         self.status.borrow().clone()
@@ -955,6 +971,19 @@ impl Control for Controller {
         });
         self.restart.notify_one();
         Ok(())
+    }
+
+    async fn mutes(&self) -> Vec<Muted> {
+        let ends = self.mutes.as_ref().map(|mutes| mutes.ends());
+        OptionFuture::from(ends).await.unwrap_or_default()
+    }
+
+    async fn unmute(&self, satellite: &str) -> Result<(), Refusal> {
+        if matches!(self.activity.lock().as_deref(), Ok(Activity::Training)) {
+            return Err(Refusal::Busy);
+        }
+        let mutes = self.mutes.as_ref().ok_or(Refusal::Missing)?;
+        mutes.release(satellite).await
     }
 }
 
@@ -2135,7 +2164,7 @@ fn start_log(
 ) -> anyhow::Result<(Recorder, Logged)> {
     let (log, last_id) = open_log(config)?;
     let (stop, stopped) = watch::channel(None);
-    let shared = Shared::default();
+    let shared = shared(&house);
     let trigger = trigger(
         config,
         Arc::clone(reasoner),
@@ -4600,6 +4629,98 @@ mod tests {
         let config = folder.join("jarvis.toml");
         fs::write(&config, VALID)?;
         Ok(Controller::new(config, Shared::default()))
+    }
+
+    /// A mute desk on `home` and the reference house, with the clock at the Unix epoch, and the
+    /// sender of its hot cache.
+    fn mute_desk(home: &Arc<FakeHome>) -> (watch::Sender<StateCache>, Arc<MuteDesk>) {
+        let (cache, receiver) = watch::channel(StateCache::load(fakes::house()));
+        let clock = Arc::new(FakeClock(Timestamp::UNIX_EPOCH));
+        let desk = fakes::mute_desk_on(Arc::clone(home) as _, clock, &receiver);
+        (cache, desk)
+    }
+
+    /// Serves a `Controller` with `activity` and the mute desk `mutes` on a local port with the web
+    /// token `token`, and gives the URL of `api/`.
+    async fn serve_shared(activity: Activity, mutes: Arc<MuteDesk>) -> anyhow::Result<String> {
+        let folder = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let shared = Shared {
+            activity: Arc::new(Mutex::new(activity)),
+            mutes: Some(mutes),
+            ..Shared::default()
+        };
+        let url = format!("http://{}/api/", listener.local_addr()?);
+        let web = adapters::web::Web {
+            review: Arc::new(fakes::FakeReview::default()),
+            token: "token".to_owned(),
+            page_size: 50,
+            clock: Arc::new(SystemClock),
+            control: Arc::new(Controller::new(folder.path().join("jarvis.toml"), shared)),
+        };
+        tokio::spawn(adapters::web::serve(listener, web, future::pending()));
+        Ok(url)
+    }
+
+    /// The muted satellite of `room` with the name `name` and the end `until` in `api/mutes`.
+    fn muted_room(room: &str, name: &str, until: Option<&str>) -> Value {
+        let satellite = format!("assist_satellite.carson_{room}");
+        json!({ "satellite": satellite, "name": format!("Carson {name} Assist Satellite"), "until": until })
+    }
+
+    /// The body of `GET api/mutes` on the server at `url`.
+    async fn get_mutes(url: &str) -> anyhow::Result<Value> {
+        let request = reqwest::Client::new().get(format!("{url}mutes"));
+        Ok(request.bearer_auth("token").send().await?.json().await?)
+    }
+
+    /// AC-20.11-1. The clock runs, so the end of the mute does not pass during the request.
+    /// A change of the switch removes the end.
+    #[tokio::test]
+    async fn ac_20_11_1_mutes_give_the_muted_satellites_and_their_ends() -> anyhow::Result<()> {
+        let (cache, desk) = mute_desk(&Arc::default());
+        fakes::switch_kitchen(&cache, "on", 1);
+        fakes::mute_kitchen(&desk, Some("ten minutes")).await?;
+        let url = serve_shared(Activity::Idle, desk).await?;
+        let mutes = get_mutes(&url).await?;
+        let expected = [
+            muted_room("bedroom", "Bedroom", None),
+            muted_room("kitchen", "Kitchen", Some("1970-01-01T00:10:00Z")),
+            muted_room("living_room", "Living Room", None),
+        ];
+        assert_eq!(mutes, json!(expected));
+        fakes::switch_kitchen(&cache, "on", 120);
+        assert_eq!(get_mutes(&url).await?[1]["until"], Value::Null);
+        Ok(())
+    }
+
+    /// The status of `POST api/unmute` of the satellite `entity` with `activity` while the Kitchen
+    /// switch is `on`, and the service and the targets of each call of `FakeHome`.
+    async fn post_unmute(activity: Activity, entity: &str) -> anyhow::Result<(u16, Vec<String>)> {
+        let home = Arc::default();
+        let (cache, desk) = mute_desk(&home);
+        fakes::switch_kitchen(&cache, "on", 1);
+        let url = serve_shared(activity, desk).await?;
+        let request = reqwest::Client::new().post(format!("{url}unmute"));
+        let body = json!({ "satellite": entity });
+        let response = request.bearer_auth("token").json(&body).send().await?;
+        let calls = home.calls().into_iter();
+        let calls = calls.map(|call| format!("{} {}", call.service, call.target.concat()));
+        Ok((response.status().as_u16(), calls.collect()))
+    }
+
+    /// AC-20.11-2. Also a satellite without a mute switch gives 404.
+    #[tokio::test(start_paused = true)]
+    async fn ac_20_11_2_unmute_turns_off_the_switch_outside_training() -> anyhow::Result<()> {
+        let kitchen = "assist_satellite.carson_kitchen";
+        let off = "turn_off switch.carson_kitchen_mute_microphones".to_owned();
+        let refused = post_unmute(Activity::Training, kitchen).await?;
+        assert_eq!(refused, (409, Vec::new()));
+        let unmuted = post_unmute(Activity::Idle, kitchen).await?;
+        assert_eq!(unmuted, (204, vec![off]));
+        let missing = post_unmute(Activity::Idle, "assist_satellite.nowhere").await?;
+        assert_eq!(missing.0, 404);
+        Ok(())
     }
 
     /// The changes that set `name` to `value`.

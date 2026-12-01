@@ -118,6 +118,7 @@
   }
   .mark-good[aria-pressed="true"] { color: var(--success-color); background: color-mix(in srgb, var(--success-color) 15%, transparent); border-color: transparent; }
   .mark-bad[aria-pressed="true"] { color: var(--error-color); background: color-mix(in srgb, var(--error-color) 15%, transparent); border-color: transparent; }
+  .mute { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   #more { display: block; margin: 0 auto; }
   #more[hidden] { display: none; }
   #save { border: 0; background: var(--primary-color); color: var(--text-primary-color); }
@@ -174,6 +175,7 @@
   <section id="status"><span class="state"></span><span class="message"></span></section>
 </header>
 <main>
+<section id="mutes"></section>
 <section id="review" role="tabpanel">
   <div id="proposals"></div>
   <div class="toolbar">
@@ -211,6 +213,13 @@
       <button class="approve" type="button">Approve</button>
       <button class="reject" type="button">Reject</button>
     </div>
+  </article>
+</template>
+<template id="mute">
+  <article class="mute">
+    <span class="name"></span>
+    <span class="until"></span>
+    <button class="unmute" type="button">Unmute</button>
   </article>
 </template>
 <section id="configuration" role="tabpanel" hidden>
@@ -384,6 +393,22 @@
   async function loadProposals() {
     const response = await fetch('api/proposals');
     if (response.ok) document.getElementById('proposals').replaceChildren(...(await response.json()).map(proposal));
+  }
+
+  // A muted satellite. Its row goes when the unmute succeeds.
+  function mute(entry) {
+    const shown = document.getElementById('mute').content.firstElementChild.cloneNode(true);
+    shown.querySelector('.name').textContent = entry.name;
+    if (entry.until) shown.querySelector('.until').textContent = `until ${new Date(entry.until).toLocaleTimeString()}`;
+    shown.querySelector('.unmute').addEventListener('click', async () => {
+      if (await post('api/unmute', { satellite: entry.satellite }, 'unmute')) shown.remove();
+    });
+    return shown;
+  }
+
+  async function showMutes() {
+    const response = await fetch('api/mutes', { signal: AbortSignal.timeout(4000) }).catch(() => null);
+    if (response?.ok) document.getElementById('mutes').replaceChildren(...(await response.json()).map(mute));
   }
 
   async function start() {
@@ -561,6 +586,8 @@
   loadSettings();
   showStatus();
   setInterval(showStatus, 5000);
+  showMutes();
+  setInterval(showMutes, 5000);
   loadProposals();
   start();
 </script>
