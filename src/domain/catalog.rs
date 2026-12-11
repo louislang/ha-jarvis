@@ -621,7 +621,7 @@ mod tests {
             queue_music music_next music_pause volume_up volume_down volume_set play_movie \
             continue_show play_episode tv_pause tv_skip tv_stop new_shows lights_off fan_off \
             climate_up music_resume music_previous tv_off start_training timer_set timer_cancel \
-            timer_cancel_last timer_pause timer_resume timer_left mute";
+            timer_cancel_last timer_pause timer_resume timer_left mute tv_resume tv_rewind";
         assert_eq!(names.join(" "), expected);
         assert_eq!(validate_catalog(&catalog), Ok(()));
     }
@@ -737,7 +737,7 @@ mod tests {
             queue_music music_next music_pause volume_up volume_down volume_set play_movie \
             continue_show play_episode tv_pause tv_skip tv_stop new_shows lights_off fan_off \
             climate_up music_resume music_previous tv_off start_training timer_set timer_cancel \
-            timer_cancel_last timer_pause timer_resume timer_left mute";
+            timer_cancel_last timer_pause timer_resume timer_left mute tv_resume tv_rewind";
         assert_eq!(labels(&catalog()).join(" "), expected);
     }
 
