@@ -36,6 +36,7 @@ use crate::domain::state::EntityId;
 use crate::ports::Clock;
 use crate::ports::Control;
 use crate::ports::Filter;
+use crate::ports::Muted;
 use crate::ports::Page;
 use crate::ports::Refusal;
 use crate::ports::Review;
@@ -116,6 +117,13 @@ struct SpeakerBody {
     person: Option<EntityId>,
 }
 
+/// The body of `POST api/unmute`.
+#[derive(Deserialize)]
+struct UnmuteBody {
+    /// The `assist_satellite` entity.
+    satellite: String,
+}
+
 /// Serves the routes of `web` on `listener` until `shutdown` completes, then waits for the open
 /// requests.
 ///
@@ -147,6 +155,8 @@ fn router(web: Web) -> Router {
         .route("/proposals/{name}", routing::post(resolve))
         .route("/status", routing::get(status))
         .route("/settings", routing::get(settings).post(save))
+        .route("/mutes", routing::get(mutes))
+        .route("/unmute", routing::post(unmute))
         .layer(middleware::from_fn_with_state(Arc::clone(&web), authorize));
     Router::new()
         .route("/", routing::get(Html(PAGE)))
@@ -309,16 +319,32 @@ async fn settings(State(web): State<Arc<Web>>) -> Result<Json<Vec<Setting>>, Sta
     Ok(Json(settings))
 }
 
-/// Saves the changed fields of `changes`. Gives 400 with the message of an invalid value, and
-/// 409 while another save runs.
+/// Saves the changed fields of `changes`, and gives the [`answer`].
 async fn save(
     State(web): State<Arc<Web>>,
     Json(changes): Json<BTreeMap<String, serde_json::Value>>,
 ) -> Response {
-    let (status, message) = match web.control.save(changes) {
+    answer(web.control.save(changes))
+}
+
+/// The muted satellites.
+async fn mutes(State(web): State<Arc<Web>>) -> Json<Vec<Muted>> {
+    Json(web.control.mutes().await)
+}
+
+/// Unmutes the satellite of `body`, and gives the [`answer`].
+async fn unmute(State(web): State<Arc<Web>>, Json(body): Json<UnmuteBody>) -> Response {
+    answer(web.control.unmute(&body.satellite).await)
+}
+
+/// 204 for `result`, or 400 with the message of an invalid value, 409 while another save or a
+/// training run runs, and 404 for a satellite without a mute switch.
+fn answer(result: Result<(), Refusal>) -> Response {
+    let (status, message) = match result {
         Ok(()) => return StatusCode::NO_CONTENT.into_response(),
         Err(Refusal::Invalid(message)) => (StatusCode::BAD_REQUEST, message),
         Err(Refusal::Busy) => (StatusCode::CONFLICT, "Jarvis is busy".to_owned()),
+        Err(Refusal::Missing) => (StatusCode::NOT_FOUND, "no mute switch".to_owned()),
     };
     (status, Json(json!({ "error": message }))).into_response()
 }
@@ -627,6 +653,18 @@ mod tests {
             r#"<button id="save""#,
             r#"id="settings-error""#,
         ] {
+            assert!(html.contains(element), "the page has no {element}");
+        }
+        Ok(())
+    }
+
+    /// AC-20.11-3.
+    #[tokio::test]
+    async fn ac_20_11_3_page_lists_the_mutes_and_posts_the_unmute() -> anyhow::Result<()> {
+        let api = start(Arc::new(review()?), ONLINE).await?;
+        let page = reqwest::get(api.trim_end_matches("api/")).await?;
+        let html = page.text().await?;
+        for element in [r#"<section id="mutes">"#, "'api/mutes'", "'api/unmute'"] {
             assert!(html.contains(element), "the page has no {element}");
         }
         Ok(())

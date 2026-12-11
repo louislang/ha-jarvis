@@ -379,6 +379,43 @@ pub fn mute_switch(cache: &StateCache, satellite: &str) -> Option<EntityId> {
     None
 }
 
+/// The satellites in `cache` whose mute switch is `on`.
+#[verus_spec(satellites =>
+    ensures
+        muted_list(*cache, satellites@, cache.entities@.len() as int),
+)]
+#[must_use]
+pub fn muted(cache: &StateCache) -> Vec<EntityId> {
+    let mut satellites: Vec<EntityId> = Vec::new();
+    let mut index = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            index <= cache.entities@.len(),
+            muted_list(*cache, satellites@, index as int),
+        decreases cache.entities@.len() - index,
+    ))]
+    while index < cache.entities.len() {
+        let entity = &cache.entities[index];
+        if is_muted(cache, entity) {
+            satellites.push(EntityId(entity.entity_id.0.clone()));
+        }
+        index += 1;
+    }
+    satellites
+}
+
+/// True when `entity` is a satellite whose mute switch is `on` in `cache`.
+#[verus_spec(found =>
+    ensures
+        found == muted_satellite(*cache, *entity),
+)]
+fn is_muted(cache: &StateCache, entity: &Entity) -> bool {
+    let id = entity.entity_id.0.as_str();
+    StateCache::in_domain(id, "assist_satellite")
+        && matches!(mute_switch(cache, id), Some(switch)
+        if matches!(cache.states.get(switch.0.as_str()), Some(state) if state.state.as_str() == "on"))
+}
+
 /// The mute switches in `cache` on a satellite device, with the state `off`.
 #[verus_spec(off =>
     ensures
@@ -471,6 +508,9 @@ fn device_switch(cache: &StateCache, device: &str) -> Option<EntityId> {
         if is_mute_switch(entity.entity_id.0.as_str())
             && matches!(&entity.device_id, Some(id) if id.as_str() == device)
         {
+            proof! {
+                assert(first_switch(cache.entities@, device@, index as int));
+            }
             return Some(EntityId(entity.entity_id.0.clone()));
         }
         index += 1;
@@ -673,11 +713,17 @@ pub open spec fn switch_of(entity: Entity, device: Seq<char>) -> bool {
     &&& entity.device_id matches Some(id) && id@ == device
 }
 
-/// True when `id` is a mute switch of the device `device` in `cache`.
+/// True when `index` is the first mute switch of the device `device` in `entities`.
+pub open spec fn first_switch(entities: Seq<Entity>, device: Seq<char>, index: int) -> bool {
+    &&& 0 <= index < entities.len()
+    &&& switch_of(entities[index], device)
+    &&& forall|earlier: int| 0 <= earlier < index ==> !switch_of(#[trigger] entities[earlier], device)
+}
+
+/// True when `id` is the first mute switch of the device `device` in `cache`.
 pub open spec fn switch_among(cache: StateCache, device: Seq<char>, id: EntityId) -> bool {
-    exists|index: int| 0 <= index < cache.entities@.len()
-        && id == (#[trigger] cache.entities@[index]).entity_id
-        && switch_of(cache.entities@[index], device)
+    exists|index: int| #[trigger] first_switch(cache.entities@, device, index)
+        && id == cache.entities@[index].entity_id
 }
 
 /// True when `id` is a mute switch on the device of the first entity `satellite` in `cache`.
@@ -702,6 +748,38 @@ pub open spec fn switched(cache: StateCache, device: Seq<char>) -> bool {
 pub open spec fn unswitched(cache: StateCache, entity: Entity) -> bool {
     &&& in_domain(entity.entity_id.0@, "assist_satellite"@)
     &&& !switchable(cache, entity)
+}
+
+/// True when `entity` is a satellite in `cache` whose mute switch is `on`.
+pub open spec fn muted_satellite(cache: StateCache, entity: Entity) -> bool {
+    &&& in_domain(entity.entity_id.0@, "assist_satellite"@)
+    &&& switch_on(cache, entity.entity_id.0@)
+}
+
+/// True when the mute switch of the satellite `satellite` in `cache` is `on`.
+pub open spec fn switch_on(cache: StateCache, satellite: Seq<char>) -> bool {
+    exists|id: EntityId| #[trigger] satellite_switch(cache, satellite, id) && on(cache, id)
+}
+
+/// True when the state of `id` in `cache` is `on`.
+pub open spec fn on(cache: StateCache, id: EntityId) -> bool {
+    let key = crate::domain::contracts::str_key(id.0@);
+    cache.states@.contains_key(key) && cache.states@[key].state@ == "on"@
+}
+
+/// True when `id` is the ID of a muted satellite among the first `count` entities.
+pub open spec fn muted_among(cache: StateCache, id: EntityId, count: int) -> bool {
+    exists|index: int| 0 <= index < count
+        && id == (#[trigger] cache.entities@[index]).entity_id
+        && muted_satellite(cache, cache.entities@[index])
+}
+
+/// True when `muted` lists exactly the muted satellites among the first `count` entities.
+pub open spec fn muted_list(cache: StateCache, muted: Seq<EntityId>, count: int) -> bool {
+    &&& forall|position: int| 0 <= position < muted.len()
+        ==> muted_among(cache, #[trigger] muted[position], count)
+    &&& forall|index: int| 0 <= index < count && muted_satellite(cache, #[trigger] cache.entities@[index])
+        ==> muted.contains(cache.entities@[index].entity_id)
 }
 
 /// True when `id` is the ID of an unmuted mute switch among the first `count` entities.

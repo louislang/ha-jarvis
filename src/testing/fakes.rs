@@ -107,6 +107,7 @@ use crate::ports::MediaLibrary;
 use crate::ports::ModelLoader;
 use crate::ports::Models;
 use crate::ports::MuteStore;
+use crate::ports::Muted;
 use crate::ports::Page;
 use crate::ports::Partial;
 use crate::ports::Plugin;
@@ -1651,6 +1652,7 @@ pub struct FakeControl {
     pub refusal: Option<Refusal>,
 }
 
+#[async_trait]
 impl Control for FakeControl {
     fn status(&self) -> Status {
         self.status.clone()
@@ -1661,6 +1663,14 @@ impl Control for FakeControl {
     }
 
     fn save(&self, _: BTreeMap<String, Value>) -> Result<(), Refusal> {
+        self.refusal.clone().map_or(Ok(()), Err)
+    }
+
+    async fn mutes(&self) -> Vec<Muted> {
+        Vec::new()
+    }
+
+    async fn unmute(&self, _: &str) -> Result<(), Refusal> {
         self.refusal.clone().map_or(Ok(()), Err)
     }
 }
