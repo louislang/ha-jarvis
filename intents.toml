@@ -388,3 +388,8 @@ service = "media_player.media_seek"
 target = "entity"
 entity = "media_player.living_room"
 data = { seek_position = "{{ [entity.position - (duration | seconds if duration else 30), 0] | max }}" }
+
+[[intent]]
+name = "resume"
+kind = "command"
+examples = ["resume", "unpause", "resume playing", "unpause it", "resume it", "carry on playing"]
