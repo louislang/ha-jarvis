@@ -2424,11 +2424,12 @@ fn items(results: &SearchResults, found: &MediaItem) -> Vec<MediaItem> {
 }
 
 /// `call` for each of `items`, with its `uri` and `media_type`, and `enqueue = "add"` after the
-/// first. `call` when `items` is empty.
+/// first, after the `shuffled` call of `items`. `call` when `items` is empty.
 fn plays(call: ServiceCall, items: Vec<MediaItem>) -> Vec<ServiceCall> {
     if items.is_empty() {
         return vec![call];
     }
+    let shuffled = shuffled(&call, &items);
     let played = items.into_iter().enumerate().map(|(index, item)| {
         let mut played = call.clone();
         played.data.insert("media_id".to_owned(), item.uri.into());
@@ -2440,7 +2441,26 @@ fn plays(call: ServiceCall, items: Vec<MediaItem>) -> Vec<ServiceCall> {
         }
         played
     });
-    played.collect()
+    shuffled.into_iter().chain(played).collect()
+}
+
+/// The `media_player.shuffle_set` call on the target of `call` before the play of `items`: on for
+/// one playlist, off for one album, else none. The queue keeps the setting for the next play.
+fn shuffled(call: &ServiceCall, items: &[MediaItem]) -> Option<ServiceCall> {
+    let shuffle = match items {
+        [item] if item.media_type == "playlist" => true,
+        [item] if item.media_type == "album" => false,
+        _ => return None,
+    };
+    Some(ServiceCall {
+        domain: "media_player".to_owned(),
+        service: "shuffle_set".to_owned(),
+        target: call.target.clone(),
+        data: [("shuffle".to_owned(), Value::Bool(shuffle))]
+            .into_iter()
+            .collect(),
+        return_response: false,
+    })
 }
 
 /// The announce queue of one satellite.
@@ -5200,19 +5220,82 @@ mod tests {
         ]
     }
 
-    /// AC-18.13-5.
+    /// The library playlist "Hip Hop".
+    fn hip_hop() -> Value {
+        json!({ "media_type": "playlist", "uri": "library://playlist/82", "name": "Hip Hop" })
+    }
+
+    /// AC-22.3-1. Replaces AC-18.13-5.
     #[tokio::test(start_paused = true)]
-    async fn ac_18_13_5_play_music_plays_the_library_playlist_of_the_name() -> anyhow::Result<()> {
+    async fn ac_22_3_1_playlist_plays_shuffled() -> anyhow::Result<()> {
         let home = Arc::new(FakeHome::default());
-        let hip_hop =
-            json!({ "media_type": "playlist", "uri": "library://playlist/82", "name": "Hip Hop" });
-        home.respond_next(json!({ "playlists": [hip_hop] }));
+        home.respond_next(json!({ "playlists": [hip_hop()] }));
         let (reply, calls) = played(&home, "play_music", "hip hop", ENTRY).await?;
         assert_eq!(reply, "Playing hip hop.");
         let search = json!({ "config_entry_id": "music_assistant", "name": "hip hop",
             "media_type": ["playlist"], "library_only": true });
-        assert_eq!(calls, searched(search, &hip_hop));
+        let [search, play] = searched(search, &hip_hop());
+        assert_eq!(calls, [search, shuffle_set(SPEAKER, true), play]);
         Ok(())
+    }
+
+    /// AC-22.3-2.
+    #[tokio::test(start_paused = true)]
+    async fn ac_22_3_2_album_plays_in_order() -> anyhow::Result<()> {
+        let uri = "library://album/3";
+        let abbey_road = json!({ "media_type": "album", "uri": uri, "name": "Abbey Road" });
+        let calls = second_played("abbey road", json!({ "albums": [abbey_road] })).await?;
+        let play = json!({ "media_id": uri, "media_type": "album" });
+        let plays = [
+            shuffle_set(SPEAKER, false),
+            music("play_media", &[SPEAKER], play),
+        ];
+        assert_eq!(calls[2..], plays);
+        Ok(())
+    }
+
+    /// AC-22.3-3.
+    #[tokio::test(start_paused = true)]
+    async fn ac_22_3_3_other_matches_and_intents_keep_the_shuffle() -> anyhow::Result<()> {
+        let karma_police = track("Karma Police", "library://track/4", "Radiohead");
+        let artist = "library://artist/5";
+        let mut played_calls = vec![
+            artist_played("radiohead", "Radiohead", artist, karma_police.clone()).await?,
+            second_played("karma police", json!({ "tracks": [karma_police] })).await?,
+            second_played("radiohead", json!({})).await?,
+        ];
+        for label in ["play_radio", "queue_music"] {
+            played_calls.push(played(&Arc::default(), label, "radiohead", ENTRY).await?.1);
+        }
+        for calls in played_calls {
+            let shuffled = calls.iter().any(|call| call.service == "shuffle_set");
+            assert!(!shuffled, "a shuffle call: {calls:?}");
+        }
+        Ok(())
+    }
+
+    /// AC-22.3-4.
+    #[tokio::test(start_paused = true)]
+    async fn ac_22_3_4_failed_shuffle_plays_nothing_and_announces_failure() -> anyhow::Result<()> {
+        let home = Arc::new(FakeHome::default());
+        home.respond_next(json!({ "playlists": [hip_hop()] }));
+        // The search passes, and the shuffle call fails.
+        let _ = home.delay().send(());
+        drop(home.delay());
+        let (_, calls) = played(&home, "play_music", "hip hop", ENTRY).await?;
+        let services: Vec<&str> = calls.iter().map(|call| call.service.as_str()).collect();
+        assert_eq!(services, ["search", "shuffle_set", "announce"]);
+        assert_eq!(announces(&home), ["Sorry, I could not do that."]);
+        Ok(())
+    }
+
+    /// The calls of "play `media`" when the first search gives no match and the second gives
+    /// `results`.
+    async fn second_played(media: &str, results: Value) -> anyhow::Result<Vec<ServiceCall>> {
+        let home = Arc::new(FakeHome::default());
+        home.respond_next(json!({ "playlists": [] }));
+        home.respond_next(results);
+        Ok(played(&home, "play_music", media, ENTRY).await?.1)
     }
 
     /// AC-18.13-6.
@@ -5609,11 +5692,8 @@ mod tests {
         uri: &str,
         track: Value,
     ) -> anyhow::Result<Vec<ServiceCall>> {
-        let home = Arc::new(FakeHome::default());
         let artist = json!({ "media_type": "artist", "uri": uri, "name": artist });
-        home.respond_next(json!({ "playlists": [] }));
-        home.respond_next(json!({ "artists": [artist], "tracks": [track] }));
-        let (_, calls) = played(&home, "play_music", media, ENTRY).await?;
+        let calls = second_played(media, json!({ "artists": [artist], "tracks": [track] })).await?;
         Ok(calls[2..].to_vec())
     }
 
