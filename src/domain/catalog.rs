@@ -621,7 +621,7 @@ mod tests {
             queue_music music_next music_pause volume_up volume_down volume_set play_movie \
             continue_show play_episode tv_pause tv_skip tv_stop new_shows lights_off fan_off \
             climate_up music_resume music_previous tv_off start_training timer_set timer_cancel \
-            timer_cancel_last timer_pause timer_resume timer_left mute tv_resume tv_rewind";
+            timer_cancel_last timer_pause timer_resume timer_left mute tv_resume tv_rewind resume";
         assert_eq!(names.join(" "), expected);
         assert_eq!(validate_catalog(&catalog), Ok(()));
     }
@@ -737,7 +737,7 @@ mod tests {
             queue_music music_next music_pause volume_up volume_down volume_set play_movie \
             continue_show play_episode tv_pause tv_skip tv_stop new_shows lights_off fan_off \
             climate_up music_resume music_previous tv_off start_training timer_set timer_cancel \
-            timer_cancel_last timer_pause timer_resume timer_left mute tv_resume tv_rewind";
+            timer_cancel_last timer_pause timer_resume timer_left mute tv_resume tv_rewind resume";
         assert_eq!(labels(&catalog()).join(" "), expected);
     }
 
@@ -809,5 +809,18 @@ mod tests {
         for short in ["Play", "Stop", "Start", "Set", "Put", "Make"] {
             assert!(!all.iter().any(|verb| *verb == short), "{short} is a verb");
         }
+    }
+
+    /// AC-21.2-6.
+    #[test]
+    fn ac_21_2_6_resume_intent_and_pool_are_valid() -> anyhow::Result<()> {
+        let catalog = crate::load_catalog(std::path::Path::new("intents.toml"))?;
+        crate::load_pools(std::path::Path::new("responses.toml"), &catalog)?;
+        let mut intents = catalog.intents.iter();
+        let resume = intents
+            .find(|intent| intent.name == "resume")
+            .expect("a resume");
+        assert!(resume.service.is_none());
+        Ok(())
     }
 }

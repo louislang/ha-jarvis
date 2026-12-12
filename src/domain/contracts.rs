@@ -804,6 +804,12 @@ pub broadcast axiom fn axiom_string_obeys_cmp()
         #[trigger] vstd::laws_cmp::obeys_cmp::<String>(),
 ;
 
+/// Two `String` values are equal when their texts are equal. <https://doc.rust-lang.org/std/string/struct.String.html#impl-PartialEq-for-String>
+pub broadcast axiom fn axiom_string_eq(left: String, right: String)
+    ensures
+        #[trigger] vstd::std_specs::cmp::PartialEqSpec::eq_spec(&left, &right) <==> left@ == right@,
+;
+
 /// `Key` derives `Ord`, so it compares by its `String`, which has a total order. <https://doc.rust-lang.org/std/cmp/trait.Ord.html#derivable>
 pub broadcast axiom fn axiom_key_obeys_cmp()
     ensures

@@ -76,6 +76,7 @@ use crate::domain::mute::MuteRequest;
 use crate::domain::responses;
 use crate::domain::responses::Pools;
 use crate::domain::responses::Response;
+use crate::domain::select;
 use crate::domain::speaker;
 use crate::domain::speaker::PersonTrackers;
 use crate::domain::speaker::Satellite;
@@ -1054,11 +1055,14 @@ impl Conversation {
             return stored_reply(text);
         }
         let catalog = &self.catalog.load();
-        let Some(prediction) = self.titled(prediction, catalog) else {
+        let Some(mut prediction) = self.titled(prediction, catalog) else {
             let reply = self.chosen("not_in_library");
             return Decision::Reply { reply, call: None };
         };
         let (cache, pools) = (self.queues.cache.borrow(), self.pools.load());
+        if self.is_clear(&prediction) {
+            resume(&mut prediction, request.area.as_ref(), catalog, &cache);
+        }
         let rng = &mut self.rng.lock().expect("no lock holder panics");
         let decision = decide::decide(
             &prediction,
@@ -2270,6 +2274,22 @@ fn unpooled(text: String) -> Spoken {
         text,
         pool: String::new(),
         template: String::new(),
+    }
+}
+
+/// Changes the top label `resume` of `prediction` to the intent that `select::resumed` gives in
+/// `area`.
+fn resume(
+    prediction: &mut Prediction,
+    area: Option<&AreaId>,
+    catalog: &Catalog,
+    cache: &StateCache,
+) {
+    if let (Some((label, _)), Some(area)) = (prediction.ranked.first_mut(), area)
+        && label == "resume"
+        && let Some(name) = select::resumed(catalog, area, cache)
+    {
+        *label = name;
     }
 }
 
@@ -7112,6 +7132,83 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(2)).await;
         let off = service("switch", "turn_off", KITCHEN_MUTE);
         assert_eq!(home.calls(), [on, off]);
+        Ok(())
+    }
+
+    /// The answer to "resume" from the satellite device `device` and the house, when the classifier
+    /// gives `resume` and each of `paused` is `paused` at its second.
+    async fn resumed(
+        device: Option<&str>,
+        paused: &[(&str, i64)],
+    ) -> anyhow::Result<(Handled, Arc<FakeHome>)> {
+        let home = Arc::new(FakeHome::default());
+        let (cache, _changes, mut conversation) =
+            still_with(&home, "idle", classifier(Some("resume")), Arc::default());
+        cache.send_modify(|cache| pause(cache, paused));
+        let catalog = crate::load_catalog(Path::new("intents.toml"))?;
+        let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
+        conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
+        let context = Context {
+            device_id: device.map(str::to_owned),
+            satellite_id: device.map(|_| SATELLITE.to_owned()),
+            ..Context::default()
+        };
+        Ok((conversation.handle("resume", context).await?, home))
+    }
+
+    /// Gives each of `paused` the state `paused`, changed at its second, in `cache`.
+    fn pause(cache: &mut StateCache, paused: &[(&str, i64)]) {
+        for &(id, second) in paused {
+            let mut changed = State::clone(&cache.states[id]);
+            changed.state = "paused".to_owned();
+            changed.last_updated = Timestamp::from_second(second).expect("a time");
+            cache.states.insert(Arc::from(id), Arc::new(changed));
+        }
+    }
+
+    /// The `media_player.media_play` call on `target`.
+    fn play(target: &str) -> ServiceCall {
+        service("media_player", "media_play", target)
+    }
+
+    /// AC-21.2-3.
+    #[tokio::test(start_paused = true)]
+    async fn ac_21_2_3_resume_plays_the_tv_paused_last_in_the_living_room() -> anyhow::Result<()> {
+        let (speaker, tv) = (
+            "media_player.carson_living_room",
+            "media_player.living_room",
+        );
+        let living_room = Some("b80f5f77cdcc0c658356532eff4e844c");
+        let (handled, home) = resumed(living_room, &[(speaker, 0), (tv, 300)]).await?;
+        assert_eq!(handled.text, "Resuming the TV.");
+        assert_eq!(home.calls(), [], "a call before the reply");
+        handled.after.expect("a call").await?;
+        assert_eq!(home.calls(), [play(tv)]);
+        Ok(())
+    }
+
+    /// AC-21.2-4.
+    #[tokio::test(start_paused = true)]
+    async fn ac_21_2_4_resume_plays_the_paused_office_speaker() -> anyhow::Result<()> {
+        let speaker = "media_player.carson_office";
+        let (handled, home) = resumed(Some(OFFICE), &[(speaker, 0)]).await?;
+        assert_eq!(handled.text, "Resuming the music.");
+        handled.after.expect("a call").await?;
+        assert_eq!(home.calls(), [play(speaker)]);
+        Ok(())
+    }
+
+    /// AC-21.2-5.
+    #[tokio::test(start_paused = true)]
+    async fn ac_21_2_5_nothing_paused_or_no_satellite_replies_with_no_call() -> anyhow::Result<()> {
+        for device in [Some(OFFICE), None] {
+            let (handled, home) = resumed(device, &[("media_player.living_room", 0)]).await?;
+            assert_eq!(handled.text, "Nothing is paused.", "{device:?}");
+            assert!(
+                handled.after.is_none() && home.calls().is_empty(),
+                "{device:?}"
+            );
+        }
         Ok(())
     }
 }

@@ -186,6 +186,7 @@ flowchart LR
     crate_app_conversation --> crate_domain_model
     crate_app_conversation --> crate_domain_mute
     crate_app_conversation --> crate_domain_responses
+    crate_app_conversation --> crate_domain_select
     crate_app_conversation --> crate_domain_speaker
     crate_app_conversation --> crate_domain_speech
     crate_app_conversation --> crate_domain_state

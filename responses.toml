@@ -142,6 +142,9 @@ responses = ["Resuming the TV.", "Right away, {{ address }}.", "I will resume th
 [pools.tv_rewind]
 responses = ["Rewinding.", "Right away, {{ address }}.", "Going back for you, {{ address }}."]
 
+[pools.resume]
+responses = ["Nothing is paused.", "Nothing is paused, {{ address }}."]
+
 [pools.filler]
 responses = ["I will check on that for you.", "Let me look into that.", "One moment."]
 

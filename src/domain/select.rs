@@ -3,6 +3,7 @@
 use serde_json::Value;
 use vstd::prelude::*;
 
+use crate::domain::catalog::Catalog;
 use crate::domain::catalog::Filter;
 use crate::domain::catalog::Intent;
 use crate::domain::catalog::Target;
@@ -11,6 +12,14 @@ use crate::domain::state::AreaId;
 use crate::domain::state::Entity;
 use crate::domain::state::EntityId;
 use crate::domain::state_cache::StateCache;
+
+/// The intents that a bare resume can resume. On equal times, the earlier name wins.
+#[verus_verify]
+#[expect(
+    clippy::redundant_static_lifetimes,
+    reason = "Verus makes a function of the constant, which needs the lifetime"
+)]
+pub const RESUMES: [&'static str; 2] = ["music_resume", "tv_resume"];
 
 /// The entities that `intent` acts on in `area`: the `entity` template of the intent, the
 /// matches of the house for `target = "house"`, the matches in `area`, the match in `area` with
@@ -30,10 +39,7 @@ use crate::domain::state_cache::StateCache;
             ==> selected@.len() <= 1
             && (selected@.len() == 1 <==> count(*intent, *cache, cache.entities@.len() as int) == 1),
         intent.target is Entity && intent.entity is None && any_local(*intent, *cache, *area)
-            ==> selected@.len() == 1 && picked_local(*intent, *cache, *area, selected@[0])
-                && forall|index: int| 0 <= index < cache.entities@.len()
-                    && local_match(*intent, *cache, *area, #[trigger] cache.entities@[index])
-                    ==> !lower(cache.entities@[index].entity_id.0, selected@[0].0),
+            ==> selected@.len() == 1 && lowest_local(*intent, *cache, *area, selected@[0]),
 )]
 #[must_use]
 pub fn select(intent: &Intent, area: &AreaId, cache: &StateCache) -> Vec<EntityId> {
@@ -55,6 +61,110 @@ pub fn select(intent: &Intent, area: &AreaId, cache: &StateCache) -> Vec<EntityI
     }
     selected.push(lowest(&local));
     selected
+}
+
+/// The target of `intent` when the hot cache puts it in `area`: the `entity` of `intent`, else the
+/// first ID of `select`.
+#[verus_spec(target =>
+    ensures
+        target matches Some(id) ==> located(*cache, id, *area),
+        forall|id: EntityId| aimed(*intent, *cache, *area, id) && #[trigger] placed_in(*cache, id, *area)
+            ==> (target matches Some(found) && found.0@ == id.0@),
+)]
+#[must_use]
+pub fn resume_target(intent: &Intent, area: &AreaId, cache: &StateCache) -> Option<EntityId> {
+    let target = if let Some(entity) = &intent.entity {
+        EntityId(entity.clone())
+    } else {
+        let selected = select(intent, area, cache);
+        proof! {
+            lemma_aimed(*intent, *cache, *area, selected@);
+        }
+        if selected.is_empty() {
+            return None;
+        }
+        EntityId(selected[0].0.clone())
+    };
+    match cache.area_of_entity(target.0.as_str()) {
+        Some(place) if place.0.as_str() == area.0.as_str() => Some(target),
+        _ => None,
+    }
+}
+
+/// The position of `intent` in `RESUMES`, its `resume_target` in `area` and the `last_updated` of
+/// the target in nanoseconds, when the target is `paused`.
+#[verus_spec(found =>
+    ensures
+        found matches Some((position, id, time)) ==> ranked(intent.name@, position as int)
+            && located(*cache, id, *area) && paused(*cache, id) && updated(*cache, id) == time,
+        forall|position: int, id: EntityId| #[trigger] ranked(intent.name@, position) && aimed(*intent, *cache, *area, id)
+            && #[trigger] placed_in(*cache, id, *area) && paused(*cache, id)
+            ==> (found matches Some((found, _, time)) && found == position && time == updated(*cache, id)),
+)]
+fn pause_of(intent: &Intent, area: &AreaId, cache: &StateCache) -> Option<(usize, EntityId, i128)> {
+    let position = rank(intent.name.as_str())?;
+    let target = resume_target(intent, area, cache)?;
+    match cache.states.get(target.0.as_str()) {
+        Some(state) if state.state.as_str() == "paused" => {
+            Some((position, target, state.last_updated.as_nanosecond()))
+        }
+        _ => None,
+    }
+}
+
+/// The first position of `name` in `RESUMES`.
+#[verus_spec(found =>
+    ensures
+        found matches Some(position) ==> ranked(name@, position as int),
+        found is None ==> forall|position: int| !#[trigger] ranked(name@, position),
+)]
+fn rank(name: &str) -> Option<usize> {
+    let mut position = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            position <= RESUMES@.len(),
+            forall|earlier: int| 0 <= earlier < position ==> #[trigger] RESUMES@[earlier]@ != name@,
+        decreases RESUMES@.len() - position,
+    ))]
+    while position < RESUMES.len() {
+        if RESUMES[position] == name {
+            return Some(position);
+        }
+        position += 1;
+    }
+    None
+}
+
+/// The name of the intent of `catalog` in `RESUMES` whose `resume_target` in `area` is `paused` with
+/// the latest `last_updated`, the earlier name of `RESUMES` on equal times.
+#[verus_spec(found =>
+    ensures
+        found matches Some(name) ==> exists|best: Option<(usize, usize, EntityId, i128)>|
+            #[trigger] leads(*catalog, *cache, *area, catalog.intents@.len() as int, best)
+            && (best matches Some((chosen, _, _, _)) && catalog.intents@[chosen as int].name@ == name@),
+        found is None ==> forall|index: int, position: int, id: EntityId|
+            !#[trigger] rival(*catalog, *cache, *area, index, position, id),
+)]
+#[must_use]
+pub fn resumed(catalog: &Catalog, area: &AreaId, cache: &StateCache) -> Option<String> {
+    let mut best: Option<(usize, usize, EntityId, i128)> = None;
+    let mut index = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            leads(*catalog, *cache, *area, index as int, best),
+        decreases catalog.intents@.len() - index,
+    ))]
+    while index < catalog.intents.len() {
+        if let Some((position, target, time)) = pause_of(&catalog.intents[index], area, cache) {
+            let kept = matches!(&best, Some((_, kept, _, latest)) if *latest > time || (*latest == time && *kept <= position));
+            if !kept {
+                best = Some((index, position, target, time));
+            }
+        }
+        index += 1;
+    }
+    let (chosen, _, _, _) = best?;
+    Some(catalog.intents[chosen].name.clone())
 }
 
 /// The candidate of `intent` that is a group player of `text`, with the lowest entity ID.
@@ -676,15 +786,44 @@ pub open spec fn lower(left: String, right: String) -> bool {
         == Some(std::cmp::Ordering::Less)
 }
 
-/// `String` comparisons give its order, which is irreflexive and transitive.
+/// The only ID that `select` gives for an intent with no `entity` is each ID that it `aimed` at.
+proof fn lemma_aimed(intent: Intent, cache: StateCache, area: AreaId, selected: Seq<EntityId>)
+    requires
+        intent.entity is None,
+        intent.target is Entity && any_local(intent, cache, area)
+            ==> selected.len() == 1 && lowest_local(intent, cache, area, selected[0]),
+    ensures
+        forall|id: EntityId| #[trigger] aimed(intent, cache, area, id)
+            ==> selected.len() == 1 && selected[0].0@ == id.0@,
+{
+    assert forall|id: EntityId| #[trigger] aimed(intent, cache, area, id)
+        implies selected.len() == 1 && selected[0].0@ == id.0@ by {
+        let index = choose|index: int| 0 <= index < cache.entities@.len()
+            && #[trigger] cache.entities@[index].entity_id == id
+            && local_match(intent, cache, area, cache.entities@[index]);
+        assert(any_local(intent, cache, area));
+        let other = choose|other: int| 0 <= other < cache.entities@.len()
+            && #[trigger] cache.entities@[other].entity_id == selected[0]
+            && local_match(intent, cache, area, cache.entities@[other]);
+        assert(!lower(cache.entities@[index].entity_id.0, selected[0].0));
+        assert(!lower(cache.entities@[other].entity_id.0, id.0));
+        lemma_string_order();
+    }
+}
+
+/// `String` comparisons give its order, which is irreflexive, transitive and total.
 proof fn lemma_string_order()
     ensures
         <String as vstd::std_specs::cmp::PartialOrdSpec>::obeys_partial_cmp_spec(),
         forall|text: String| !#[trigger] lower(text, text),
         forall|first: String, second: String, third: String|
             #[trigger] lower(first, second) && #[trigger] lower(second, third) ==> lower(first, third),
+        forall|first: String, second: String| !#[trigger] lower(first, second) && !#[trigger] lower(second, first)
+            ==> first@ == second@,
 {
     broadcast use crate::domain::contracts::axiom_string_obeys_cmp;
+    broadcast use crate::domain::contracts::axiom_string_eq;
+    reveal(vstd::laws_cmp::obeys_cmp_ord);
     assert(vstd::laws_cmp::obeys_cmp::<String>());
     reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
     reveal(vstd::laws_cmp::obeys_partial_cmp_spec_properties);
@@ -796,6 +935,71 @@ pub open spec fn picked_local(intent: Intent, cache: StateCache, area: AreaId, i
     exists|index: int| 0 <= index < cache.entities@.len()
         && #[trigger] cache.entities@[index].entity_id == id
         && local_match(intent, cache, area, cache.entities@[index])
+}
+
+/// True when the state of the entity `id` is `paused` in `cache`.
+pub open spec fn paused(cache: StateCache, id: EntityId) -> bool {
+    let key = crate::domain::contracts::str_key(id.0@);
+    cache.states@.contains_key(key) && cache.states@[key].state@ == "paused"@
+}
+
+/// The `last_updated` of the state of the entity `id` in `cache`, in nanoseconds.
+pub open spec fn updated(cache: StateCache, id: EntityId) -> i128 {
+    crate::domain::contracts::nanosecond(cache.states@[crate::domain::contracts::str_key(id.0@)].last_updated)
+}
+
+/// True when `area_of_entity` gives `area` for `id`: the area of each first entity with the ID.
+pub open spec fn located(cache: StateCache, id: EntityId, area: AreaId) -> bool {
+    forall|index: int| #[trigger] crate::domain::state_cache::first(cache.entities@, id.0@, index)
+        ==> (crate::domain::state_cache::entity_area(cache, cache.entities@[index]) matches Some(found) && found.0@ == area.0@)
+}
+
+/// True when `cache` has a first entity with the ID `id` and its area is `area`.
+pub open spec fn placed_in(cache: StateCache, id: EntityId, area: AreaId) -> bool {
+    exists|index: int| #[trigger] crate::domain::state_cache::first(cache.entities@, id.0@, index)
+        && (crate::domain::state_cache::entity_area(cache, cache.entities@[index]) matches Some(found) && found.0@ == area.0@)
+}
+
+/// True when `id` is a candidate of `intent` in `area` and no candidate in `area` has a lower ID.
+pub open spec fn lowest_local(intent: Intent, cache: StateCache, area: AreaId, id: EntityId) -> bool {
+    &&& picked_local(intent, cache, area, id)
+    &&& forall|index: int| 0 <= index < cache.entities@.len()
+        && local_match(intent, cache, area, #[trigger] cache.entities@[index])
+        ==> !lower(cache.entities@[index].entity_id.0, id.0)
+}
+
+/// True when `id` is the target of `intent` in `area`: the `entity` of `intent`, else the
+/// `lowest_local` candidate of a `target = "entity"` intent.
+pub open spec fn aimed(intent: Intent, cache: StateCache, area: AreaId, id: EntityId) -> bool {
+    match intent.entity {
+        Some(entity) => id.0@ == entity@,
+        None => intent.target is Entity && lowest_local(intent, cache, area, id),
+    }
+}
+
+/// True when `position` is the first position of `name` in `RESUMES`.
+pub open spec fn ranked(name: Seq<char>, position: int) -> bool {
+    &&& 0 <= position < RESUMES@.len() && RESUMES@[position]@ == name
+    &&& forall|earlier: int| 0 <= earlier < position ==> #[trigger] RESUMES@[earlier]@ != name
+}
+
+/// True when the intent at `index` of `catalog` is at `position` in `RESUMES` and its target `id` is `paused`.
+pub open spec fn rival(catalog: Catalog, cache: StateCache, area: AreaId, index: int, position: int, id: EntityId) -> bool {
+    &&& 0 <= index < catalog.intents@.len() && ranked(catalog.intents@[index].name@, position)
+    &&& aimed(catalog.intents@[index], cache, area, id) && placed_in(cache, id, area) && paused(cache, id)
+}
+
+/// True when `best` is a `paused` target in `area` of one of the first `count` intents of `catalog`,
+/// at its position in `RESUMES`, and no `rival` among them is paused later, or at the same time
+/// and earlier in `RESUMES`.
+pub open spec fn leads(catalog: Catalog, cache: StateCache, area: AreaId, count: int, best: Option<(usize, usize, EntityId, i128)>) -> bool {
+    &&& 0 <= count <= catalog.intents@.len()
+    &&& best matches Some((chosen, position, id, time)) ==> chosen < count
+        && ranked(catalog.intents@[chosen as int].name@, position as int)
+        && located(cache, id, area) && paused(cache, id) && updated(cache, id) == time
+    &&& forall|other: int, position: int, id: EntityId| other < count && #[trigger] rival(catalog, cache, area, other, position, id)
+        ==> (best matches Some((_, kept, _, time))
+            && (updated(cache, id) < time || (updated(cache, id) == time && position >= kept)))
 }
 
 } // verus!
@@ -1008,5 +1212,49 @@ mod tests {
     fn ac_4_4c_4_lowest_entity_id() {
         let house = with(house(), "fan.office_fan", "fan.desk", |_| {});
         assert_eq!(selected(&intent("fan_on"), "office", house), ["fan.desk"]);
+    }
+
+    /// The intent that `resumed` gives in `area` of `snapshot` with each of `paused` `paused` at its
+    /// second, or an empty text.
+    fn resumed_in(area: &str, mut snapshot: Snapshot, paused: &[(&str, i64)]) -> String {
+        for &(id, second) in paused {
+            let state = snapshot
+                .states
+                .iter_mut()
+                .find(|state| state.entity_id == id);
+            let state = state.expect("the house has it");
+            state.state = "paused".to_owned();
+            state.last_updated = jiff::Timestamp::from_second(second).expect("a time");
+        }
+        let catalog = toml::from_str(include_str!("../../intents.toml")).expect("a catalog");
+        let (area, cache) = (AreaId(area.to_owned()), StateCache::load(snapshot));
+        resumed(&catalog, &area, &cache).unwrap_or_default()
+    }
+
+    /// AC-21.2-1.
+    #[test]
+    fn ac_21_2_1_resumed_gives_the_last_paused_target() {
+        let kitchen = [("media_player.carson_kitchen", 0)];
+        assert_eq!(resumed_in("kitchen", house(), &kitchen), "music_resume");
+        let speaker = "media_player.carson_living_room";
+        let tv = "media_player.living_room";
+        let living_room = |paused: &[(&str, i64)]| resumed_in("living_room", house(), paused);
+        assert_eq!(living_room(&[(speaker, 0), (tv, 300)]), "tv_resume");
+        assert_eq!(living_room(&[(speaker, 300), (tv, 0)]), "music_resume");
+        assert_eq!(living_room(&[(speaker, 0), (tv, 0)]), "music_resume");
+    }
+
+    /// AC-21.2-2.
+    #[test]
+    fn ac_21_2_2_resumed_gives_none_without_a_paused_target_in_the_area() {
+        let (speaker, tv) = ("media_player.carson_kitchen", "media_player.living_room");
+        assert_eq!(resumed_in("kitchen", house(), &[(tv, 0)]), "");
+        assert_eq!(resumed_in("living_room", house(), &[]), "");
+        let mut house = house();
+        house.entities.retain(|entity| {
+            let id = entity.entity_id.0.as_str();
+            !id.starts_with("media_player.") || id == speaker
+        });
+        assert_eq!(resumed_in("office", house, &[(speaker, 0)]), "");
     }
 }
