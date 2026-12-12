@@ -425,6 +425,48 @@ pub fn decide(
     }
 }
 
+/// The decision of the command `intent` on the player that `select::playing_player` gives, with the
+/// form of address of `request`, or a reply from `nothing_playing` with no call when no player plays.
+#[verus_spec(decision =>
+    requires
+        pools@.contains_key(crate::domain::contracts::string_key(intent.name@)),
+        pools@.contains_key(crate::domain::contracts::string_key("nothing_playing"@)),
+        pools@.contains_key(crate::domain::contracts::string_key("filler"@)),
+        responses::filled(pools@),
+    ensures
+        (forall|index: int| !#[trigger] select::live(*intent, *cache, index))
+            ==> (decision matches Decision::Reply { reply, call: None } && reply.pool@ == "nothing_playing"@),
+        (exists|index: int| #[trigger] select::live(*intent, *cache, index))
+            ==> deferred(decision, request.transcript)
+            || (decision matches Decision::Reply { call: Some(made), .. }
+            && (intent.service matches Some(service) && served(service@, made))
+            && exists|id: EntityId| #[trigger] select::foremost(*intent, *cache, request.area, id)
+                && entity_ids(made.target@) == seq![id]),
+)]
+#[must_use]
+pub fn on_playing(
+    intent: &Intent,
+    request: &Request,
+    cache: &StateCache,
+    pools: &Pools,
+    rng: &mut StdRng,
+) -> Decision {
+    let Some(player) = select::playing_player(intent, request.area.as_ref(), cache) else {
+        return Decision::Reply {
+            reply: choose(pools, "nothing_playing", None, rng),
+            call: None,
+        };
+    };
+    let mut context = Map::new();
+    if let Some(address) = &request.address {
+        context.insert("address".to_owned(), Value::from(address.clone()));
+    }
+    match serve(intent, &[player], &context, pools, rng) {
+        Some(decision) => decision,
+        None => defer(request, pools, rng),
+    }
+}
+
 /// The decision of `intent` in the area of the area slot, else of the satellite, or the decision of
 /// `situation`. A System Two job when a query has no area or a later step fails. A fetch and a
 /// `house` query need no area.
@@ -3525,5 +3567,57 @@ mod tests {
         let text = "I will turn on the lights for you, Lady Lang.";
         let replied = matches!(&decision, Decision::Reply { reply, .. } if reply.text == text);
         assert!(replied, "{decision:?}");
+    }
+
+    /// The decision of `on_playing` for a test shuffle intent on the satellite in `area` when each
+    /// player of `players` is `playing`.
+    fn shuffled(area: Option<&str>, players: &[(&str, &[(&str, Value)])]) -> Decision {
+        let mut intents = catalog().intents.into_iter();
+        let found = intents.find(|intent| intent.name == "music_pause");
+        let mut shuffle = found.expect("intents.toml has music_pause");
+        shuffle.name = "shuffle_on".to_owned();
+        shuffle.service = Some("media_player.shuffle_set".to_owned());
+        shuffle.data = BTreeMap::from([("shuffle".to_owned(), "{{ true }}".to_owned())]);
+        let request = Request {
+            transcript: String::new(),
+            area: area.map(|area| AreaId(area.to_owned())),
+            now: Timestamp::UNIX_EPOCH,
+            address: None,
+        };
+        let mut pools = filed();
+        let shuffle_pool = pool(&["Shuffle is on.".to_owned()]);
+        pools.insert("shuffle_on".to_owned(), shuffle_pool);
+        on_playing(
+            &shuffle,
+            &request,
+            &playing(players),
+            &pools,
+            &mut StdRng::seed_from_u64(1),
+        )
+    }
+
+    /// AC-22.1-6.
+    #[test]
+    fn ac_22_1_6_on_playing_calls_the_playing_player() {
+        let decision = shuffled(Some("office"), &[("media_player.carson_kitchen", &[])]);
+        let text = "Shuffle is on.";
+        let replied = matches!(&decision, Decision::Reply { reply, .. } if reply.text == text);
+        assert!(replied, "{decision:?}");
+        let call = called(decision);
+        let data = Map::from_iter([("shuffle".to_owned(), Value::Bool(true))]);
+        let service = format!("{}.{}", call.domain, call.service);
+        assert_eq!(service, "media_player.shuffle_set");
+        let target = vec!["media_player.carson_kitchen".to_owned()];
+        assert_eq!((call.target, call.data), (target, data));
+    }
+
+    /// AC-22.1-7.
+    #[test]
+    fn ac_22_1_7_nothing_playing_replies_with_no_call() {
+        for area in [Some("office"), None] {
+            let decision = shuffled(area, &[]);
+            let replied = matches!(&decision, Decision::Reply { reply, call: None } if reply.pool == "nothing_playing");
+            assert!(replied, "{area:?}: {decision:?}");
+        }
     }
 }

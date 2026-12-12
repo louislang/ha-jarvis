@@ -160,6 +160,9 @@ responses = ["Okay."]
 [pools.not_in_library]
 responses = ["That is not in the Plex library.", "I could not find that on Plex."]
 
+[pools.nothing_playing]
+responses = ["Nothing is playing.", "No music is playing."]
+
 [pools.ask_timer]
 responses = ['Which timer, {% for t in timers %}the {% if t.timer %}{{ t.timer }} timer{% else %}timer for {{ t.duration }}{% endif %}{{ " or " if loop.revindex == 2 else (", " if not loop.last else "") }}{% endfor %}?']
 

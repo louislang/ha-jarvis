@@ -167,6 +167,102 @@ pub fn resumed(catalog: &Catalog, area: &AreaId, cache: &StateCache) -> Option<S
     Some(catalog.intents[chosen].name.clone())
 }
 
+/// The candidate of `intent` that plays: one in `area` first, then the latest `last_updated`,
+/// then the lowest entity ID.
+#[verus_spec(found =>
+    ensures
+        found matches Some(id) ==> foremost(*intent, *cache, crate::domain::state_cache::owned(area), id),
+        found is None ==> forall|index: int| !#[trigger] live(*intent, *cache, index),
+)]
+#[must_use]
+pub fn playing_player(
+    intent: &Intent,
+    area: Option<&AreaId>,
+    cache: &StateCache,
+) -> Option<EntityId> {
+    let mut best = None;
+    let mut index = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            index <= cache.entities@.len(),
+            heads(*intent, *cache, crate::domain::state_cache::owned(area), index as int, best),
+        decreases cache.entities@.len() - index,
+    ))]
+    while index < cache.entities.len() {
+        if let Some(rival) = standing(intent, area, cache, index) {
+            let wins = !matches!(best, Some(kept) if !is_ahead(cache, rival, kept));
+            if wins {
+                proof! {
+                    lemma_overtakes(*intent, *cache, crate::domain::state_cache::owned(area), index as int, best);
+                }
+                best = Some(rival);
+            }
+        }
+        index += 1;
+    }
+    let (chosen, _, _) = best?;
+    Some(EntityId(cache.entities[chosen].entity_id.0.clone()))
+}
+
+/// The index, the place in `area` and the `last_updated` of the entity at `index` when `live`.
+#[verus_spec(found =>
+    requires
+        index < cache.entities@.len(),
+    ensures
+        match found {
+            Some((at, here, time)) => at == index && live(*intent, *cache, index as int)
+                && here == homed(*cache, crate::domain::state_cache::owned(area), cache.entities@[index as int].entity_id)
+                && time == updated(*cache, cache.entities@[index as int].entity_id),
+            None => !live(*intent, *cache, index as int),
+        },
+)]
+fn standing(
+    intent: &Intent,
+    area: Option<&AreaId>,
+    cache: &StateCache,
+    index: usize,
+) -> Option<(usize, bool, i128)> {
+    let entity = &cache.entities[index];
+    let id = entity.entity_id.0.as_str();
+    if !is_candidate(intent, cache, entity) {
+        return None;
+    }
+    let time = match cache.states.get(id) {
+        Some(state) if state.state.as_str() == "playing" => state.last_updated.as_nanosecond(),
+        _ => return None,
+    };
+    proof! {
+        lemma_first(cache.entities@, id@, index as int);
+    }
+    let here = match (area, cache.area_of_entity(id)) {
+        (Some(area), Some(found)) => found.0.as_str() == area.0.as_str(),
+        _ => false,
+    };
+    Some((index, here, time))
+}
+
+/// True when the entity of the standing `rival` is `ahead` of the entity of the standing `kept`.
+#[verus_spec(found =>
+    requires
+        rival.0 < cache.entities@.len(),
+        kept.0 < cache.entities@.len(),
+    ensures
+        found == ((rival.1 && !kept.1) || (rival.1 == kept.1 && rival.2 > kept.2)
+            || (rival.1 == kept.1 && rival.2 == kept.2
+                && lower(cache.entities@[rival.0 as int].entity_id.0, cache.entities@[kept.0 as int].entity_id.0))),
+)]
+fn is_ahead(cache: &StateCache, rival: (usize, bool, i128), kept: (usize, bool, i128)) -> bool {
+    let ((at, here, time), (held, there, latest)) = (rival, kept);
+    if here != there {
+        return here;
+    }
+    proof! {
+        lemma_string_order();
+    }
+    time > latest
+        || (time == latest && cache.entities[at].entity_id.0 < cache.entities[held].entity_id.0)
+}
+
 /// The candidate of `intent` that is a group player of `text`, with the lowest entity ID.
 #[verus_spec(found =>
     ensures
@@ -1002,6 +1098,91 @@ pub open spec fn leads(catalog: Catalog, cache: StateCache, area: AreaId, count:
             && (updated(cache, id) < time || (updated(cache, id) == time && position >= kept)))
 }
 
+/// True when the entity at `index` of `cache` is a candidate of `intent` whose state is `playing`.
+pub open spec fn live(intent: Intent, cache: StateCache, index: int) -> bool {
+    &&& 0 <= index < cache.entities@.len()
+    &&& candidate(intent, cache, cache.entities@[index])
+    &&& plays(cache, cache.entities@[index].entity_id.0@)
+}
+
+/// True when `area` is `Some` and `area_of_entity` puts `id` in it.
+pub open spec fn homed(cache: StateCache, area: Option<AreaId>, id: EntityId) -> bool {
+    area matches Some(area) && placed_in(cache, id, area)
+}
+
+/// True when the player `first` is ahead of the player `second`: in `area` when `second` is not,
+/// else with a later `last_updated`, else with an equal one and a lower entity ID.
+pub open spec fn ahead(cache: StateCache, area: Option<AreaId>, first: EntityId, second: EntityId) -> bool {
+    let (here, there) = (homed(cache, area, first), homed(cache, area, second));
+    ||| here && !there
+    ||| here == there && updated(cache, first) > updated(cache, second)
+    ||| here == there && updated(cache, first) == updated(cache, second) && lower(first.0, second.0)
+}
+
+/// True when `id` is the ID of a `live` entity that no `live` entity is ahead of.
+pub open spec fn foremost(intent: Intent, cache: StateCache, area: Option<AreaId>, id: EntityId) -> bool {
+    &&& exists|index: int| #[trigger] live(intent, cache, index) && cache.entities@[index].entity_id == id
+    &&& forall|other: int| #[trigger] live(intent, cache, other)
+        ==> !ahead(cache, area, cache.entities@[other].entity_id, id)
+}
+
+/// True when `best` is the index, the place and the `last_updated` of a `live` entity before
+/// `count` that none before `count` is ahead of, or `None` when none before `count` is `live`.
+pub open spec fn heads(intent: Intent, cache: StateCache, area: Option<AreaId>, count: int, best: Option<(usize, bool, i128)>) -> bool {
+    match best {
+        Some((chosen, here, time)) => {
+            let id = cache.entities@[chosen as int].entity_id;
+            &&& chosen < count && live(intent, cache, chosen as int)
+            &&& here == homed(cache, area, id) && time == updated(cache, id)
+            &&& forall|other: int| other < count && #[trigger] live(intent, cache, other)
+                ==> !ahead(cache, area, cache.entities@[other].entity_id, id)
+        },
+        None => forall|other: int| other < count ==> !#[trigger] live(intent, cache, other),
+    }
+}
+
+/// A `live` entity at `index` that is ahead of `best` is ahead of each `live` entity before it.
+proof fn lemma_overtakes(intent: Intent, cache: StateCache, area: Option<AreaId>, index: int, best: Option<(usize, bool, i128)>)
+    requires
+        heads(intent, cache, area, index, best),
+        live(intent, cache, index),
+        best matches Some((chosen, _, _))
+            ==> ahead(cache, area, cache.entities@[index].entity_id, cache.entities@[chosen as int].entity_id),
+    ensures
+        forall|other: int| other < index + 1 && #[trigger] live(intent, cache, other)
+            ==> !ahead(cache, area, cache.entities@[other].entity_id, cache.entities@[index].entity_id),
+{
+    lemma_string_order();
+    let id = cache.entities@[index].entity_id;
+    assert forall|other: int| other < index + 1 && #[trigger] live(intent, cache, other)
+        implies !ahead(cache, area, cache.entities@[other].entity_id, id) by {
+        if other == index {
+            assert(!ahead(cache, area, id, id));
+        } else if let Some((chosen, _, _)) = best {
+            let kept = cache.entities@[chosen as int].entity_id;
+            assert(!ahead(cache, area, cache.entities@[other].entity_id, kept));
+            assert(ahead(cache, area, id, kept));
+        }
+    }
+}
+
+/// The entities of `entities` with the ID `id` have a first one when the entity at `index` has it.
+proof fn lemma_first(entities: Seq<Entity>, id: Seq<char>, index: int)
+    requires
+        0 <= index < entities.len(),
+        entities[index].entity_id.0@ == id,
+    ensures
+        exists|found: int| #[trigger] crate::domain::state_cache::first(entities, id, found),
+    decreases index,
+{
+    if exists|earlier: int| 0 <= earlier < index && #[trigger] entities[earlier].entity_id.0@ == id {
+        let earlier = choose|earlier: int| 0 <= earlier < index && #[trigger] entities[earlier].entity_id.0@ == id;
+        lemma_first(entities, id, earlier);
+    } else {
+        assert(crate::domain::state_cache::first(entities, id, index));
+    }
+}
+
 } // verus!
 
 /// Tests of entity selection.
@@ -1216,19 +1397,25 @@ mod tests {
 
     /// The intent that `resumed` gives in `area` of `snapshot` with each of `paused` `paused` at its
     /// second, or an empty text.
-    fn resumed_in(area: &str, mut snapshot: Snapshot, paused: &[(&str, i64)]) -> String {
-        for &(id, second) in paused {
-            let state = snapshot
-                .states
-                .iter_mut()
-                .find(|state| state.entity_id == id);
-            let state = state.expect("the house has it");
-            state.state = "paused".to_owned();
-            state.last_updated = jiff::Timestamp::from_second(second).expect("a time");
-        }
+    fn resumed_in(area: &str, snapshot: Snapshot, paused: &[(&str, i64)]) -> String {
+        let snapshot = changed(snapshot, "paused", paused);
         let catalog = toml::from_str(include_str!("../../intents.toml")).expect("a catalog");
         let (area, cache) = (AreaId(area.to_owned()), StateCache::load(snapshot));
         resumed(&catalog, &area, &cache).unwrap_or_default()
+    }
+
+    /// `snapshot` with each of `changed` in the state `state`, changed at its second.
+    fn changed(mut snapshot: Snapshot, state: &str, changed: &[(&str, i64)]) -> Snapshot {
+        for &(id, second) in changed {
+            let found = snapshot
+                .states
+                .iter_mut()
+                .find(|found| found.entity_id == id);
+            let found = found.expect("the house has it");
+            found.state = state.to_owned();
+            found.last_updated = jiff::Timestamp::from_second(second).expect("a time");
+        }
+        snapshot
     }
 
     /// AC-21.2-1.
@@ -1256,5 +1443,73 @@ mod tests {
             !id.starts_with("media_player.") || id == speaker
         });
         assert_eq!(resumed_in("office", house, &[(speaker, 0)]), "");
+    }
+
+    /// The speaker of the Kitchen satellite.
+    const KITCHEN_SPEAKER: &str = "media_player.carson_kitchen";
+
+    /// The speaker of the Office satellite.
+    const OFFICE_SPEAKER: &str = "media_player.carson_office";
+
+    /// The reference house with each of `playing` `playing`, changed at its second after 12:00.
+    fn playing_house(playing: &[(&str, i64)]) -> Snapshot {
+        changed(house(), "playing", playing)
+    }
+
+    /// The entity ID that `playing_player` gives for `music_pause` in `area` of `snapshot`.
+    fn playing_in(area: Option<&str>, snapshot: Snapshot) -> Option<String> {
+        let area = area.map(|area| AreaId(area.to_owned()));
+        let cache = StateCache::load(snapshot);
+        playing_player(&intent("music_pause"), area.as_ref(), &cache).map(|id| id.0)
+    }
+
+    /// AC-22.1-1.
+    #[test]
+    fn ac_22_1_1_the_only_playing_player_is_the_target_in_each_room() {
+        for area in [Some("kitchen"), Some("office"), None] {
+            let found = playing_in(area, playing_house(&[(KITCHEN_SPEAKER, 0)]));
+            assert_eq!(found.as_deref(), Some(KITCHEN_SPEAKER), "{area:?}");
+        }
+    }
+
+    /// AC-22.1-2.
+    #[test]
+    fn ac_22_1_2_the_room_player_wins_else_the_latest() {
+        let house = || playing_house(&[(KITCHEN_SPEAKER, 0), (OFFICE_SPEAKER, 300)]);
+        let found = playing_in(Some("kitchen"), house());
+        assert_eq!(found.as_deref(), Some(KITCHEN_SPEAKER));
+        for area in [Some("office"), Some("bedroom"), None] {
+            let found = playing_in(area, house());
+            assert_eq!(found.as_deref(), Some(OFFICE_SPEAKER), "{area:?}");
+        }
+    }
+
+    /// AC-22.1-3.
+    #[test]
+    fn ac_22_1_3_equal_times_give_the_lower_id_and_the_latest_in_the_room_wins() {
+        let both = playing_house(&[(KITCHEN_SPEAKER, 300), (OFFICE_SPEAKER, 300)]);
+        let found = playing_in(Some("bedroom"), both);
+        assert_eq!(found.as_deref(), Some(KITCHEN_SPEAKER));
+        let office = playing_house(&[(OFFICE_SPEAKER, 0), ("media_player.office", 300)]);
+        let found = playing_in(Some("office"), office);
+        assert_eq!(found.as_deref(), Some("media_player.office"));
+    }
+
+    /// AC-22.1-4.
+    #[test]
+    fn ac_22_1_4_a_playing_group_player_is_the_target() {
+        let house = playing_house(&[("media_player.downstairs", 0)]);
+        let found = playing_in(Some("office"), house);
+        assert_eq!(found.as_deref(), Some("media_player.downstairs"));
+    }
+
+    /// AC-22.1-5.
+    #[test]
+    fn ac_22_1_5_no_playing_speaker_gives_none() {
+        for area in ["living_room", "office"] {
+            let house = playing_house(&[("media_player.living_room", 0)]);
+            let house = changed(house, "paused", &[(OFFICE_SPEAKER, 0)]);
+            assert_eq!(playing_in(Some(area), house), None, "{area}");
+        }
     }
 }

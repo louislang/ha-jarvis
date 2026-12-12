@@ -430,9 +430,20 @@ pub fn validate_pools(pools: &Pools, catalog: &Catalog) -> Result<(), PoolError>
     require(pools, "ask_area")?;
     require(pools, "cancelled")?;
     require(pools, "training_busy")?;
-    require(pools, "not_in_library")?;
+    require_unfound(pools)?;
     require_timer(pools)?;
     check_pools(pools, catalog)
+}
+
+/// Checks that `pools` has the reply pools for a target that Jarvis does not find.
+#[verus_spec(result =>
+    ensures
+        result is Ok ==> pools@.contains_key(crate::domain::contracts::string_key("not_in_library"@))
+            && pools@.contains_key(crate::domain::contracts::string_key("nothing_playing"@)),
+)]
+fn require_unfound(pools: &Pools) -> Result<(), PoolError> {
+    require(pools, "not_in_library")?;
+    require(pools, "nothing_playing")
 }
 
 /// Checks that `pools` has the answer pools of a timer request.
@@ -754,8 +765,8 @@ pub open spec fn pooled(pools: Map<String, Pool>, catalog: Catalog, count: int) 
 }
 
 /// True when each intent of `catalog` has a pool, the `filler`, `failure`, `ask_area`,
-/// `cancelled`, `training_busy`, `not_in_library` and timer answer pools exist, and each pool has
-/// one or more responses.
+/// `cancelled`, `training_busy`, `not_in_library`, `nothing_playing` and timer answer pools exist,
+/// and each pool has one or more responses.
 pub open spec fn valid_pools(pools: Map<String, Pool>, catalog: Catalog) -> bool {
     &&& pooled(pools, catalog, catalog.intents@.len() as int)
     &&& pools.contains_key(crate::domain::contracts::string_key("filler"@))
@@ -764,6 +775,7 @@ pub open spec fn valid_pools(pools: Map<String, Pool>, catalog: Catalog) -> bool
     &&& pools.contains_key(crate::domain::contracts::string_key("cancelled"@))
     &&& pools.contains_key(crate::domain::contracts::string_key("training_busy"@))
     &&& pools.contains_key(crate::domain::contracts::string_key("not_in_library"@))
+    &&& pools.contains_key(crate::domain::contracts::string_key("nothing_playing"@))
     &&& timer_pooled(pools)
     &&& filled(pools)
 }
@@ -1251,6 +1263,15 @@ mod tests {
     fn ac_18_9_15_missing_not_in_library_names_it() {
         let result = validate(|pools, _| _ = pools.remove("not_in_library"));
         assert_eq!(result, Err(PoolError::Missing("not_in_library".to_owned())));
+    }
+
+    /// AC-22.1-8.
+    #[test]
+    fn ac_22_1_8_missing_nothing_playing_names_it() {
+        assert_eq!(validate(|_, _| {}), Ok(()));
+        let result = validate(|pools, _| _ = pools.remove("nothing_playing"));
+        let missing = PoolError::Missing("nothing_playing".to_owned());
+        assert_eq!(result, Err(missing));
     }
 
     /// AC-19.6-5.
