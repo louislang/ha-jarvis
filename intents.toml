@@ -393,3 +393,21 @@ data = { seek_position = "{{ [entity.position - (duration | seconds if duration 
 name = "resume"
 kind = "command"
 examples = ["resume", "unpause", "resume playing", "unpause it", "resume it", "carry on playing"]
+
+[[intent]]
+name = "shuffle_on"
+kind = "command"
+examples = ["turn on shuffle", "shuffle on", "turn shuffle on", "shuffle the music", "put the music on shuffle"]
+service = "media_player.shuffle_set"
+target = "entity"
+select = [{ domain = "media_player", device_class = "speaker" }]
+data = { shuffle = "{{ true }}" }
+
+[[intent]]
+name = "shuffle_off"
+kind = "command"
+examples = ["turn off shuffle", "shuffle off", "turn shuffle off", "stop shuffling", "stop shuffling the music"]
+service = "media_player.shuffle_set"
+target = "entity"
+select = [{ domain = "media_player", device_class = "speaker" }]
+data = { shuffle = "{{ false }}" }

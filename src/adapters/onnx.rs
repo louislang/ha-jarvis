@@ -659,6 +659,15 @@ mod tests {
         assert_confident("lights_on", &LIGHT_COMMANDS).await
     }
 
+    /// AC-22.2-5.
+    #[tokio::test]
+    async fn ac_22_2_5_shuffle_examples_give_their_intent() -> anyhow::Result<()> {
+        let intents = assert_examples("shuffle_").await?;
+        let expected = BTreeSet::from(["shuffle_off".to_owned(), "shuffle_on".to_owned()]);
+        assert_eq!(intents, expected);
+        assert_confident("lights_on", &LIGHT_COMMANDS).await
+    }
+
     /// Field defect of 2026-11-25: a timer name with no duration went to System Two.
     #[tokio::test]
     async fn fix_a_timer_name_with_no_duration_sets_a_timer() -> anyhow::Result<()> {
