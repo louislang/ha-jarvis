@@ -1047,24 +1047,43 @@ impl Conversation {
         (Some(id.clone()), area.map(|area| area.name.clone()))
     }
 
-    /// The decision for `prediction` with its Plex title matched (`titled`) of `request` in the
-    /// current hot cache and pools, a `not_in_library` reply when the title has no match, a reply
-    /// with the fresh prefetched answer of `prefetched` or `prefetched_fetch`.
+    /// The decision for `prediction` with its Plex title matched (`titled`) of `request`
+    /// (`decided`), a `not_in_library` reply when the title has no match, a reply with the fresh
+    /// prefetched answer of `prefetched` or `prefetched_fetch`.
     fn decide(&self, prediction: &Prediction, request: &Request) -> Decision {
         if let Some(text) = self.prefetched(prediction, request) {
             return stored_reply(text);
         }
         let catalog = &self.catalog.load();
-        let Some(mut prediction) = self.titled(prediction, catalog) else {
+        let Some(prediction) = self.titled(prediction, catalog) else {
             let reply = self.chosen("not_in_library");
             return Decision::Reply { reply, call: None };
         };
+        let decision = self.decided(prediction, request, catalog);
+        match self.prefetched_fetch(&decision, request) {
+            Some(text) => stored_reply(text),
+            None => decision,
+        }
+    }
+
+    /// The decision for `prediction` of `request` in the current hot cache and pools, after the
+    /// bare resume (`resume`). A clear shuffle intent acts on the player that plays now
+    /// (`decide::on_playing`).
+    fn decided(
+        &self,
+        mut prediction: Prediction,
+        request: &Request,
+        catalog: &Catalog,
+    ) -> Decision {
         let (cache, pools) = (self.queues.cache.borrow(), self.pools.load());
         if self.is_clear(&prediction) {
             resume(&mut prediction, request.area.as_ref(), catalog, &cache);
         }
         let rng = &mut self.rng.lock().expect("no lock holder panics");
-        let decision = decide::decide(
+        if let Some(intent) = self.shuffle(&prediction, catalog) {
+            return decide::on_playing(intent, request, &cache, &pools, rng);
+        }
+        decide::decide(
             &prediction,
             request,
             catalog,
@@ -1072,11 +1091,20 @@ impl Conversation {
             &pools,
             self.threshold,
             rng,
-        );
-        match self.prefetched_fetch(&decision, request) {
-            Some(text) => stored_reply(text),
-            None => decision,
-        }
+        )
+    }
+
+    /// The top intent of the clear `prediction` in `catalog` when its service is
+    /// `media_player.shuffle_set`.
+    fn shuffle<'a>(&self, prediction: &Prediction, catalog: &'a Catalog) -> Option<&'a Intent> {
+        let (label, _) = prediction
+            .ranked
+            .first()
+            .filter(|_| self.is_clear(prediction))?;
+        let mut intents = catalog.intents.iter();
+        let intent = intents.find(|intent| &intent.name == label)?;
+        let service = intent.service.as_deref();
+        (service == Some("media_player.shuffle_set")).then_some(intent)
     }
 
     /// `prediction` with its Plex title matched against the title list (`retitled`), or
@@ -7141,10 +7169,21 @@ mod tests {
         device: Option<&str>,
         paused: &[(&str, i64)],
     ) -> anyhow::Result<(Handled, Arc<FakeHome>)> {
+        commanded("resume", device, "paused", paused).await
+    }
+
+    /// The answer to `label` from the satellite device `device` and the house, when the classifier
+    /// gives `label` and each of `changed` has the state `state` at its second.
+    async fn commanded(
+        label: &str,
+        device: Option<&str>,
+        state: &str,
+        changed: &[(&str, i64)],
+    ) -> anyhow::Result<(Handled, Arc<FakeHome>)> {
         let home = Arc::new(FakeHome::default());
         let (cache, _changes, mut conversation) =
-            still_with(&home, "idle", classifier(Some("resume")), Arc::default());
-        cache.send_modify(|cache| pause(cache, paused));
+            still_with(&home, "idle", classifier(Some(label)), Arc::default());
+        cache.send_modify(|cache| restate(cache, state, changed));
         let catalog = crate::load_catalog(Path::new("intents.toml"))?;
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
         conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
@@ -7153,14 +7192,14 @@ mod tests {
             satellite_id: device.map(|_| SATELLITE.to_owned()),
             ..Context::default()
         };
-        Ok((conversation.handle("resume", context).await?, home))
+        Ok((conversation.handle(label, context).await?, home))
     }
 
-    /// Gives each of `paused` the state `paused`, changed at its second, in `cache`.
-    fn pause(cache: &mut StateCache, paused: &[(&str, i64)]) {
-        for &(id, second) in paused {
+    /// Gives each of `changed` the state `state`, changed at its second, in `cache`.
+    fn restate(cache: &mut StateCache, state: &str, changed: &[(&str, i64)]) {
+        for &(id, second) in changed {
             let mut changed = State::clone(&cache.states[id]);
-            changed.state = "paused".to_owned();
+            changed.state = state.to_owned();
             changed.last_updated = Timestamp::from_second(second).expect("a time");
             cache.states.insert(Arc::from(id), Arc::new(changed));
         }
@@ -7207,6 +7246,55 @@ mod tests {
             assert!(
                 handled.after.is_none() && home.calls().is_empty(),
                 "{device:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The `media_player.shuffle_set` call on `target` with `shuffle`.
+    fn shuffle_set(target: &str, shuffle: bool) -> ServiceCall {
+        let mut call = service("media_player", "shuffle_set", target);
+        call.data.insert("shuffle".to_owned(), Value::Bool(shuffle));
+        call
+    }
+
+    /// AC-22.2-1.
+    #[tokio::test(start_paused = true)]
+    async fn ac_22_2_1_shuffle_on_calls_the_playing_kitchen_speaker() -> anyhow::Result<()> {
+        let speaker = "media_player.carson_kitchen";
+        let playing = [(speaker, 0)];
+        let (handled, home) = commanded("shuffle_on", Some(OFFICE), "playing", &playing).await?;
+        assert_eq!(handled.text, "Shuffle is on.");
+        assert_eq!(home.calls(), [], "a call before the reply");
+        handled.after.expect("a call").await?;
+        assert_eq!(home.calls(), [shuffle_set(speaker, true)]);
+        Ok(())
+    }
+
+    /// AC-22.2-2.
+    #[tokio::test(start_paused = true)]
+    async fn ac_22_2_2_shuffle_off_prefers_the_room_then_the_latest() -> anyhow::Result<()> {
+        let (kitchen, office) = ("media_player.carson_kitchen", "media_player.carson_office");
+        let playing = [(kitchen, 43_200), (office, 43_500)];
+        for (device, target) in [(Some(KITCHEN), kitchen), (None, office)] {
+            let (handled, home) = commanded("shuffle_off", device, "playing", &playing).await?;
+            assert_eq!(handled.text, "Shuffle is off.", "{device:?}");
+            handled.after.expect("a call").await?;
+            assert_eq!(home.calls(), [shuffle_set(target, false)], "{device:?}");
+        }
+        Ok(())
+    }
+
+    /// AC-22.2-3.
+    #[tokio::test(start_paused = true)]
+    async fn ac_22_2_3_no_playing_speaker_replies_with_no_call() -> anyhow::Result<()> {
+        for playing in [&[][..], &[("media_player.living_room", 0)]] {
+            let (handled, home) = commanded("shuffle_on", Some(OFFICE), "playing", playing).await?;
+            let replies = ["Nothing is playing.", "No music is playing."];
+            assert!(replies.contains(&handled.text.as_str()), "{playing:?}");
+            assert!(
+                handled.after.is_none() && home.calls().is_empty(),
+                "{playing:?}"
             );
         }
         Ok(())

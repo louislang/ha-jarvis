@@ -145,6 +145,12 @@ responses = ["Rewinding.", "Right away, {{ address }}.", "Going back for you, {{
 [pools.resume]
 responses = ["Nothing is paused.", "Nothing is paused, {{ address }}."]
 
+[pools.shuffle_on]
+responses = ["Shuffle is on.", "Right away, {{ address }}.", "I will shuffle the music for you, {{ address }}."]
+
+[pools.shuffle_off]
+responses = ["Shuffle is off.", "Right away, {{ address }}.", "I will play the music in order for you, {{ address }}."]
+
 [pools.filler]
 responses = ["I will check on that for you.", "Let me look into that.", "One moment."]
 
