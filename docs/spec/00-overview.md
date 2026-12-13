@@ -16,7 +16,7 @@ This specification uses ASD-STE100 Simplified Technical English (STE).
 | `00-overview.md` | This file: the specification format, technical names, goals, examples and the phase index. |
 | `01-architecture.md` | Layers, ports, the System One model, decisions, latency budget, crates, files, configuration, machines, the reference house and the change map. |
 | `02-rules.md` | Code rules, Python rules, test rules, Quint rules, proof rules, PR rules and the required checks. |
-| `phase-00.md` to `phase-22.md` | One file for each phase. |
+| `phase-00.md` to `phase-23.md` | One file for each phase. |
 
 `CLAUDE.md` at the repository root holds the working rules for code changes. It must agree with `02-rules.md`.
 
@@ -55,6 +55,9 @@ A sub-phase can also have a **Field log**: steps on real hardware or accounts (s
 | Jarvis | The Rust service that this specification describes. |
 | HA | Home Assistant. |
 | Satellite | A Future Proof Homes Satellite1 device. It runs microWakeWord on the device. HA does no wake word detection. After the wake word, HA streams the audio to the STT provider and decides the end of speech with its own voice activity detection (VAD). |
+| Wake word | The word that makes a satellite listen. It is "Hey Jarvis" until phase 23, then "Carson". |
+| Clip | One recording of the wake word by one person through one satellite, in the table `clips` of `jarvis.db`. The microWakeWord trainer learns the wake word from the clips. |
+| Clip session | The record mode of one satellite and one person. Jarvis asks for the wake word with the Ask and keeps each answer as a clip. |
 | Wyoming | The TCP protocol that HA uses to speak to STT, TTS and conversation services. It is a transport only. |
 | STT | Speech to text. |
 | TTS | Text to speech. |
@@ -154,6 +157,7 @@ A sub-phase can also have a **Field log**: steps on real hardware or accounts (s
 | G24 | Jarvis has a tab in the HA sidebar: the review of interactions and proposals, the status of Jarvis (online, training or restarting) and a form of chosen settings. A save restarts Jarvis. When the start with the new settings fails, Jarvis puts the last good settings back and shows the rollback. The status entity shows the status to dashboards and automations, also when Jarvis is down, and it stays after an HA restart. |
 | G25 | You can set a generic or a named timer by voice, ask for the time left, and cancel, pause and resume a timer. The timers run in the timer helpers of HA, and they survive a restart of Jarvis. When a timer ends, the satellite that set it announces it every 15 s for up to 2 minutes, or until the user says "stop". While a timer runs, the LED ring of that satellite shows its progress. |
 | G26 | "Stop" or "never mind" on a satellite ends what Jarvis does there: its speech, its queued answers, its pending System Two and fetch work, its open question and its ringing timer, and Jarvis says "Okay.". A bare "stop" when Jarvis does nothing there pauses the music of the room. "Mute" stops Jarvis and turns on the microphone mute of that satellite through HA, until you unmute it or until the end of "mute for N minutes". |
+| G27 | The satellites wake on the bare word "Carson" with a microWakeWord model that is trained on the voices of the house. In the Jarvis tab, you start a clip session for one satellite and one person. Jarvis asks through that satellite, keeps each answer as a clip in `jarvis.db` and does not act on it. A command writes the clips as WAV files for the trainer, which runs outside Jarvis. |
 
 ### 1.1 Example System One Requests
 
@@ -193,8 +197,8 @@ A sub-phase can also have a **Field log**: steps on real hardware or accounts (s
 
 ### 1.7 Non-Goals
 
-- Wake word detection. The satellite does this with microWakeWord.
-- Custom satellite firmware.
+- Wake word detection and wake word training. The satellite detects the wake word with microWakeWord. The trainer runs outside Jarvis, and Jarvis only records the clips for it (phase 23).
+- Custom satellite firmware. The wake word change of phase 23 is a change of the configuration of the stock firmware.
 - Languages other than English.
 
 ---
@@ -228,3 +232,4 @@ Each line is one PR. The work order follows the rows of this table, not the phas
 | [20 Stop and Mute](phase-20.md) | 20.1 Stop route · 20.2 Satellite work · 20.3 Stop pauses the music · 20.4 Mute Quint model · 20.5 Mute plan · 20.6 Mute intent · 20.7 Mute desk · 20.8 Timed unmute · 20.8b Training hold · 20.9 Mute store · 20.10 Mute conformance · 20.11 Unmute in the Jarvis tab |
 | [21 TV Resume and Rewind](phase-21.md) | 21.1 TV resume and rewind · 21.2 Bare resume |
 | [22 Music Shuffle](phase-22.md) | 22.1 Shuffle target · 22.2 Shuffle commands · 22.3 Playlist shuffle |
+| [23 Wake Word Carson](phase-23.md) | 23.1 Clip sessions · 23.2 Clip prompts · 23.3 Clip tab · 23.4 Clip export |

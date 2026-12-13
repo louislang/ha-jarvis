@@ -57,6 +57,7 @@ Dependency rules:
                                    │   └────────────────────────┘ │   PluginRequests ─▶ adapters/files.rs
                                    │                              │   TimerStore ─────▶ adapters/sqlite.rs
                                    │                              │   MuteStore ──────▶ adapters/sqlite.rs
+                                   │                              │   ClipStore ──────▶ adapters/sqlite.rs
                                    │                              │   MediaLibrary ───▶ adapters/plex.rs ─▶ Plex
                                    │                              │   Status ─────────▶ adapters/mqtt.rs (no port) ─▶ MQTT broker
                                    └──────────────────────────────┘
@@ -70,7 +71,7 @@ All ports are in `src/ports.rs`. A port gets a method only in the phase that use
 |---|---|---|---|
 | `Assistant` | Driving | `info`, `listen` (gives a `Listening` session: `push`, `finish`), `handle`, `speak` | Implemented by `App` in `src/lib.rs`. Called by `adapters/wyoming.rs`. |
 | `Review` | Driving | `list`, `audio`, `mark`, `intents`, `proposals`, `resolve`, `people`, `assign` | Implemented by `app/review.rs`. Called by `adapters/web.rs`. |
-| `Control` | Driving | `status`, `settings`, `save`, `mutes`, `unmute` | Implemented in `src/lib.rs`. Called by `adapters/web.rs`. |
+| `Control` | Driving | `status`, `settings`, `save`, `mutes`, `unmute`, `clips`, `start_clips`, `stop_clips` | Implemented in `src/lib.rs`. Called by `adapters/web.rs`. |
 | `Home` | Driven | `snapshot`, `events`, `call`, `announce`, `ask`, `assist` | `adapters/ha.rs` |
 | `SpeechToText` | Driven | `stream` (first pass: gives `accept`, `partial`, `reset`), `transcribe` (second pass), `set_hotwords` | `adapters/sherpa.rs` |
 | `TextToSpeech` | Driven | `synth` | `adapters/supertonic.rs` |
@@ -84,6 +85,7 @@ All ports are in `src/ports.rs`. A port gets a method only in the phase that use
 | `InteractionLog` | Driven | `append`, `update`, `list`, `get`, `audio`, `embedding`, `mark`, `marked`, `deferred`, `prune` | `adapters/sqlite.rs` |
 | `TimerStore` | Driven | `load`, `save` | `adapters/sqlite.rs` (the table `timers` of `jarvis.db`) |
 | `MuteStore` | Driven | `load`, `save` | `adapters/sqlite.rs` (the table `mutes` of `jarvis.db`) |
+| `ClipStore` | Driven | `add` | `adapters/sqlite.rs` (the table `clips` of `jarvis.db`) |
 | `Store<T>` | Driven | `load`, `save` | `adapters/files.rs` (TOML or JSON from the file extension) |
 | `Clock` | Driven | `now` | `SystemClock` in `src/lib.rs` |
 | `Models` | Driven | `release`, `restore` | `LiveModels` in `src/lib.rs` |
@@ -185,6 +187,7 @@ Satellite ◀──audio─────┘◀── AudioChunk... ────�
 38. **Timer progress on the LED ring.** The Satellite1 firmware draws a progress ring only for an HA Assist timer, and a Jarvis timer is an HA timer helper. Thus Jarvis keeps a mirror: an Assist timer on the satellite that set the timer, for the time left of its helper and `MIRROR_PAD` more. Jarvis sends each mirror command as text to the HA conversation agent `conversation.home_assistant` with `assist_pipeline/run`, the intent stage only and the device of the satellite. HA speaks nothing in this mode. The name of a mirror is fixed for each helper ("jarvis 1" for `timer.jarvis_1`), so each command targets one Assist timer. The mirror follows the helper in the view of `TimerDesk`: it starts at a new run, pauses and resumes with the helper, and Jarvis cancels it when the helper stops. The helper ends `MIRROR_PAD` before its mirror, and an end cancel goes ahead of the other queued commands, so the firmware does not ring in normal operation, and Jarvis rings as before. A slow HA can still let a mirror ring. A failed mirror command only logs. After a restart of Jarvis, HA or the satellite, a new mirror for the time left replaces the old one (sub-phases 19.13 to 19.18).
 39. **TV resume and rewind.** "Resume the TV" and "rewind" act on the Apple TV from each room, as the other TV controls do (decision 35). A rewind seeks to the play position at the request minus the spoken duration, or minus 30 s with no duration, and to 0 when that is less than 0. A bare "resume" plays again the target of `music_resume` or `tv_resume` in the area of the satellite that is `paused` with the latest `last_updated` in the hot cache. It counts the TV only in the area of the TV. With no paused target, Jarvis says "Nothing is paused.". Jarvis stores no state for this (phase 21).
 40. **Music shuffle.** "Turn on shuffle" and "turn off shuffle" call `media_player.shuffle_set` on the music player that plays now, in any room. A music player is a candidate of the speaker filter, so the TV never gets a shuffle call. Of the speakers that are `playing` in the hot cache, a speaker in the area of the satellite comes first, then the latest `last_updated`, then the lowest entity ID. With no playing speaker, Jarvis says "Nothing is playing." and makes no call. Music Assistant keeps shuffle as a setting of the queue of the player. Thus before a playlist match plays, Jarvis turns shuffle on, and before an album match plays, Jarvis turns it off. An artist or a track match keeps the setting of the queue. Jarvis stores no state for this (phase 22).
+41. **Wake word clips through the satellites.** The satellites wake on "Carson" with a microWakeWord model on the device. The NVIDIA Docker trainer of TaterTotterson makes the model on the GPU host from clips of the voices of the house, while Jarvis is stopped. The clips come through the satellites, so they have the audio processing of the device. In a clip session, which you start in the Jarvis tab for one satellite and one person, Jarvis asks "Say the wake word." with `start_conversation` (decision 17). It keeps the audio of each answer as one clip in the table `clips` of `jarvis.db`, and asks again. An answer in a session never goes to System One or System Two, and the interaction log does not record it. A cancel phrase, the Stop button, a failed ask, or no answer within `dialog.timeout_s` after an ask ends the session. The sessions are in memory only. `prune` does not delete clips, so a later firmware can get a retrain. The command `jarvis clips` writes the clips as WAV files for the trainer. HA gets channel 0 of the XMOS chip, with AGC, and the wake word model hears channel 1, without AGC. Jarvis accepts this difference. Jarvis runs no trainer and has no wake word code (phase 23).
 
 ## 6. Latency Budget (System One)
 
@@ -326,7 +329,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `quint/mirrors.qnt` | Model | Timer mirrors on the LED ring of the satellites. | 19.13 |
 | `quint/jarvis.qnt` | Model | The system model: the request lifecycle on two satellites. | 16.1 |
 | `quint/composed.qnt` | Model | The system model composed with the component models, and one wrapper module for each component model. | 16.3 |
-| `src/lib.rs` | Root | Module tree, `Config`, `SystemClock`, `LiveModels`, `App` (implements `Assistant` by delegation), `run`, the `dataset` command, `main`. | 0.1 |
+| `src/lib.rs` | Root | Module tree, `Config`, `SystemClock`, `LiveModels`, `App` (implements `Assistant` by delegation), `run`, the `dataset` and `clips` commands, `main`. | 0.1 |
 | `src/main.rs` | Root | Binary entry point. `main` only calls `jarvis::main`. | 0.1 |
 | `src/ports.rs` | Ports | All port traits and their data types. | 2.1 |
 | `src/domain/contracts.rs` | Domain | Trusted Verus contracts and axioms for the `std` and domain crate functions that the domain calls. | 0.18 |
@@ -355,6 +358,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/app/plugins.rs` | Application | Plugin registry: lookup by tool name, result cache and deadline. | 17.1 |
 | `src/app/timers.rs` | Application | `TimerDesk`: the timer table and its store, the timer events of HA, the rings, stop and the mirrors. | 19.9b |
 | `src/app/mute.rs` | Application | `MuteDesk`: the mute requests, the timed mutes, their store and their end. | 20.7 |
+| `src/app/clips.rs` | Application | `ClipDesk`: the clip sessions of the wake word and their clip store. | 23.1 |
 | `src/adapters/ha.rs` | Adapter | `Home` over the HA WebSocket API. | 2.2 |
 | `src/adapters/onnx.rs` | Adapter | `Classifier` and `ModelLoader` with ONNX Runtime. | 3.12 |
 | `src/adapters/files.rs` | Adapter | `Store<T>` with TOML or JSON files and atomic write. `PluginRequests` with Markdown files in a folder (sub-phase 14.12). | 4.3 |
@@ -362,9 +366,9 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/adapters/sherpa.rs` | Adapter | `SpeechToText` (first and second pass), `VoiceEmbedder`, `VoiceProfiles` with sherpa-onnx. | 6.2 |
 | `src/adapters/supertonic.rs` | Adapter | `TextToSpeech` with the Supertonic-3 graphs in ONNX Runtime and fixed input lengths. | 9.3 |
 | `src/adapters/openai.rs` | Adapter | `Reasoner` with OpenAI. Prompt builders. | 7.1 |
-| `src/adapters/sqlite.rs` | Adapter | `InteractionLog` with SQLite. `TimerStore` (sub-phase 19.8) and `MuteStore` (sub-phase 20.9) in the same database. | 12.4 |
+| `src/adapters/sqlite.rs` | Adapter | `InteractionLog` with SQLite. `TimerStore` (sub-phase 19.8), `MuteStore` (sub-phase 20.9) and `ClipStore` (sub-phase 23.1) in the same database. | 12.4 |
 | `src/adapters/web.rs` | Driving adapter | Web server of the Jarvis tab with token auth. It calls `Review` and `Control`. | 12.8 |
-| `src/adapters/review.html` | Driving adapter | The page of the Jarvis tab: review, status and settings. `web.rs` embeds it with `include_str!`. | 12.9 |
+| `src/adapters/review.html` | Driving adapter | The page of the Jarvis tab: review, status, settings and the clip sessions. `web.rs` embeds it with `include_str!`. | 12.9 |
 | `src/adapters/mqtt.rs` | Adapter | The status entity through MQTT discovery, a retained state and a last will. No port (section 1). | 12.9c |
 | `src/adapters/settings.rs` | Adapter | The settings form fields: read and edit of `jarvis.toml` with `toml_edit`, backup, trial start marker, confirm and rollback. | 12.9d |
 | `src/adapters/process.rs` | Adapter | `Trainer` that runs `train/train.py` as a local process. | 13.7 |
