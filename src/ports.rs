@@ -514,6 +514,26 @@ pub trait MuteStore: Send + Sync {
     async fn save(&self, mutes: &[Mute]) -> anyhow::Result<()>;
 }
 
+/// One recording of the wake word by one person through one satellite.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clip {
+    /// The time of the answer.
+    pub time: Timestamp,
+    /// The satellite entity that recorded it.
+    pub satellite: EntityId,
+    /// The `person` entity of the speaker.
+    pub person: EntityId,
+    /// The transcript of the answer.
+    pub transcript: String,
+}
+
+/// The stored clips of the wake word.
+#[async_trait]
+pub trait ClipStore: Send + Sync {
+    /// Stores `clip` with its 16 kHz `audio`.
+    async fn add(&self, clip: Clip, audio: Audio) -> anyhow::Result<()>;
+}
+
 /// The driving port that the web server calls to review the logged interactions.
 #[async_trait]
 pub trait Review: Send + Sync {

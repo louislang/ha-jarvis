@@ -1,4 +1,4 @@
-//! `InteractionLog`, `TimerStore` and `MuteStore` with SQLite.
+//! `InteractionLog`, `TimerStore`, `MuteStore` and `ClipStore` with SQLite.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -21,6 +21,8 @@ use crate::domain::speaker::Source;
 use crate::domain::speech::Audio;
 use crate::domain::timers::Timers;
 use crate::ports::Change;
+use crate::ports::Clip;
+use crate::ports::ClipStore;
 use crate::ports::Filter;
 use crate::ports::InteractionLog;
 use crate::ports::MuteStore;
@@ -29,13 +31,15 @@ use crate::ports::TimerStore;
 
 /// The migration steps of the schema. The step at index `n` moves the schema from version `n` to
 /// version `n + 1`.
-const STEPS: [&str; 5] = [
+const STEPS: [&str; 6] = [
     "CREATE TABLE interactions (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, record TEXT NOT NULL, audio BLOB)",
     "CREATE TABLE marks (interaction INTEGER NOT NULL, mark TEXT NOT NULL)",
     "ALTER TABLE interactions ADD COLUMN speaker TEXT; ALTER TABLE interactions ADD COLUMN source TEXT; \
     ALTER TABLE interactions ADD COLUMN embedding BLOB",
     "CREATE TABLE timers (id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
     "CREATE TABLE mutes (id INTEGER PRIMARY KEY, record TEXT NOT NULL)",
+    "CREATE TABLE clips (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, satellite TEXT NOT NULL, person TEXT NOT NULL, \
+    transcript TEXT NOT NULL, audio BLOB NOT NULL)",
 ];
 
 /// The JSON record of an interaction with its marks, in the order that they were stored, and its
@@ -191,13 +195,7 @@ impl SqliteLog {
 impl InteractionLog for SqliteLog {
     async fn append(&self, interaction: Interaction, audio: Option<Audio>) -> anyhow::Result<()> {
         let record = serde_json::to_string(&interaction)?;
-        let bytes: Option<Vec<u8>> = audio.map(|audio| {
-            audio
-                .samples
-                .iter()
-                .flat_map(|sample| sample.to_le_bytes())
-                .collect()
-        });
+        let bytes: Option<Vec<u8>> = audio.as_ref().map(bytes);
         let marks: Vec<String> = interaction
             .marks
             .iter()
@@ -350,6 +348,31 @@ impl MuteStore for SqliteLog {
         let replace = "INSERT OR REPLACE INTO mutes (id, record) VALUES (0, ?1)";
         self.execute(replace, (serde_json::to_string(mutes)?,))
             .await
+    }
+}
+
+/// The samples of `audio` as little-endian bytes.
+fn bytes(audio: &Audio) -> Vec<u8> {
+    audio
+        .samples
+        .iter()
+        .flat_map(|sample| sample.to_le_bytes())
+        .collect()
+}
+
+#[async_trait]
+impl ClipStore for SqliteLog {
+    async fn add(&self, clip: Clip, audio: Audio) -> anyhow::Result<()> {
+        let insert = "INSERT INTO clips (time, satellite, person, transcript, audio) VALUES (?1, ?2, ?3, ?4, ?5)";
+        let time = clip.time.as_millisecond();
+        let values = (
+            time,
+            clip.satellite.0,
+            clip.person.0,
+            clip.transcript,
+            bytes(&audio),
+        );
+        self.execute(insert, values).await
     }
 }
 
@@ -533,11 +556,11 @@ mod tests {
     fn ac_12_4_4_newer_schema_is_an_error() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
         let config = config(&folder);
-        Connection::open(&config.database)?.pragma_update(None, "user_version", 6)?;
+        Connection::open(&config.database)?.pragma_update(None, "user_version", 7)?;
         let Err(error) = SqliteLog::open(&config) else {
             panic!("a newer schema opens");
         };
-        let expected = "the schema version 6 of the database is newer than the version 5 of Jarvis";
+        let expected = "the schema version 7 of the database is newer than the version 6 of Jarvis";
         assert_eq!(error.to_string(), expected);
         Ok(())
     }
@@ -906,6 +929,67 @@ mod tests {
         assert_eq!(MuteStore::load(&reopened).await?, mutes());
         assert_eq!(TimerStore::load(&reopened).await?, timers());
         assert_eq!(reopened.list(Filter::All, PAGE).await?, [interaction(7)]);
+        Ok(())
+    }
+
+    /// The log after a migration from schema version 5 with the interaction 7, the timers and the
+    /// mutes, which it keeps, and its folder.
+    async fn migrated() -> anyhow::Result<(SqliteLog, TempDir)> {
+        let (log, folder) = log();
+        log.append(interaction(7), None).await?;
+        TimerStore::save(&log, &timers()).await?;
+        MuteStore::save(&log, &mutes()).await?;
+        let downgrade = "DROP TABLE clips; PRAGMA user_version = 5";
+        log.run(move |connection| connection.execute_batch(downgrade))
+            .await?;
+        let log = SqliteLog::open(&config(&folder))?;
+        assert_eq!(version(&config(&folder).database)?, 6);
+        assert_eq!(log.get(7).await?, Some(interaction(7)));
+        assert_eq!(TimerStore::load(&log).await?, timers());
+        assert_eq!(MuteStore::load(&log).await?, mutes());
+        Ok((log, folder))
+    }
+
+    /// Each row of the table `clips` of the database at `path` as a JSON array, with the audio in
+    /// hexadecimal, in ID order.
+    fn clip_rows(path: &Path) -> anyhow::Result<Vec<String>> {
+        let query = "SELECT json_array(id, time, satellite, person, transcript, hex(audio)) FROM clips ORDER BY id";
+        let connection = Connection::open(path)?;
+        let mut statement = connection.prepare(query)?;
+        let rows = statement.query_map([], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// AC-23.1-1.
+    #[tokio::test]
+    async fn ac_23_1_1_the_clips_stay_in_the_database() -> anyhow::Result<()> {
+        let (log, folder) = migrated().await?;
+        let sam = Clip {
+            time: day(1),
+            satellite: EntityId("assist_satellite.carson_kitchen".to_owned()),
+            person: EntityId("person.sam".to_owned()),
+            transcript: "Carson".to_owned(),
+        };
+        let alex = Clip {
+            time: day(2),
+            person: EntityId("person.alex".to_owned()),
+            transcript: "Carlson".to_owned(),
+            ..sam.clone()
+        };
+        let audio = |samples| Audio {
+            samples,
+            rate: RATE,
+        };
+        log.add(sam, audio(vec![0, 1, -1, i16::MIN])).await?;
+        log.add(alex, audio(vec![7])).await?;
+        let reopened = SqliteLog::open(&config(&folder))?;
+        reopened.prune(day(401)).await?;
+        let rows = clip_rows(&config(&folder).database)?;
+        let expected = [
+            r#"[1,86400000,"assist_satellite.carson_kitchen","person.sam","Carson","00000100FFFF0080"]"#,
+            r#"[2,172800000,"assist_satellite.carson_kitchen","person.alex","Carlson","0700"]"#,
+        ];
+        assert_eq!(rows, expected);
         Ok(())
     }
 }
