@@ -188,6 +188,7 @@ Satellite ◀──audio─────┘◀── AudioChunk... ────�
 39. **TV resume and rewind.** "Resume the TV" and "rewind" act on the Apple TV from each room, as the other TV controls do (decision 35). A rewind seeks to the play position at the request minus the spoken duration, or minus 30 s with no duration, and to 0 when that is less than 0. A bare "resume" plays again the target of `music_resume` or `tv_resume` in the area of the satellite that is `paused` with the latest `last_updated` in the hot cache. It counts the TV only in the area of the TV. With no paused target, Jarvis says "Nothing is paused.". Jarvis stores no state for this (phase 21).
 40. **Music shuffle.** "Turn on shuffle" and "turn off shuffle" call `media_player.shuffle_set` on the music player that plays now, in any room. A music player is a candidate of the speaker filter, so the TV never gets a shuffle call. Of the speakers that are `playing` in the hot cache, a speaker in the area of the satellite comes first, then the latest `last_updated`, then the lowest entity ID. With no playing speaker, Jarvis says "Nothing is playing." and makes no call. Music Assistant keeps shuffle as a setting of the queue of the player. Thus before a playlist match plays, Jarvis turns shuffle on, and before an album match plays, Jarvis turns it off. An artist or a track match keeps the setting of the queue. Jarvis stores no state for this (phase 22).
 41. **Wake word clips through the satellites.** The satellites wake on "Carson" with a microWakeWord model on the device. The NVIDIA Docker trainer of TaterTotterson makes the model on the GPU host from clips of the voices of the house, while Jarvis is stopped. The clips come through the satellites, so they have the audio processing of the device. In a clip session, which you start in the Jarvis tab for one satellite and one person, Jarvis asks "Say the wake word." with `start_conversation` (decision 17). It keeps the audio of each answer as one clip in the table `clips` of `jarvis.db`, and asks again. An answer in a session never goes to System One or System Two, and the interaction log does not record it. A cancel phrase, the Stop button, a failed ask, or no answer within `dialog.timeout_s` after an ask ends the session. The sessions are in memory only. `prune` does not delete clips, so a later firmware can get a retrain. The command `jarvis clips` writes the clips as WAV files for the trainer. HA gets channel 0 of the XMOS chip, with AGC, and the wake word model hears channel 1, without AGC. Jarvis accepts this difference. Jarvis runs no trainer and has no wake word code (phase 23).
+42. **Input gain.** The satellites send quiet audio through HA: an RMS of about 0.005 to 0.009 of full scale, against about 0.05 to 0.1 for the TTS audio of the tests. The Silero VAD with `vad_threshold = 0.65` found no voice in it, so a live request never committed early and waited for `audio-stop`. The STT adapter multiplies each sample by the integer `asr.input_gain`, saturated at the `i16` limits, before the VAD and both passes. The stored audio and the voice embedding keep the samples that HA sends, so the embeddings stay comparable with the voice profiles. The audio stream has no satellite ID (decision 2), so one gain applies to all satellites. The GPU host has `input_gain = 4`. Without the key, the gain is 1 (phase 24).
 
 ## 6. Latency Budget (System One)
 
@@ -342,7 +343,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/domain/responses.rs` | Domain | Pools: select, render, record use, backfill policy, validation. | 4.1 |
 | `src/domain/select.rs` | Domain | Entity selection for an intent and an area, the choice of a bare resume and the music player that plays now. | 4.4 |
 | `src/domain/decide.rs` | Domain | `decide`: prediction and context to `Decision`. | 4.5 |
-| `src/domain/speech.rs` | Domain | Audio type, commit policy, audio chunks, sentence split, audio correlation, hotword list. | 6.2 |
+| `src/domain/speech.rs` | Domain | Audio type, commit policy, audio chunks, sentence split, audio correlation, hotword list, input gain. | 6.2 |
 | `src/domain/dialog.rs` | Domain | Dialog state, answer fill, cancel, turn limit. | 10.2 |
 | `src/domain/habits.rs` | Domain | Request habits: buckets, decayed day scores, usual times. | 11.1 |
 | `src/domain/feedback.rs` | Domain | Interactions and marks. | 12.3 |
@@ -392,7 +393,7 @@ Unit tests are in a `#[cfg(test)] mod tests` block at the end of each source fil
 
 ## 9. Configuration Files
 
-`jarvis.toml` is the configuration of the GPU host. Another machine copies it to `jarvis.local.toml`, sets `device = "cpu"`, names the int8 files, removes `second_pass_dir`, sets `early_commit_ms = 250`, and runs `jarvis serve jarvis.local.toml`. Git ignores `jarvis.local.toml`. Without a second pass, the transcript is the first-pass text. The value 250 ms comes from sub-phase 6.6c: with `vad_min_silence_ms = 100`, the VAD ended the segment and flushed the last word about 203 ms after the last voiced sample, so 250 ms let the flush finish before an early commit. The value needs a new measurement with the defaults of sub-phase 9.1b.
+`jarvis.toml` is the configuration of the GPU host. Another machine copies it to `jarvis.local.toml`, sets `device = "cpu"`, names the int8 files, removes `second_pass_dir`, sets `early_commit_ms = 250`, and runs `jarvis serve jarvis.local.toml`. Git ignores `jarvis.local.toml`. Without a second pass, the transcript is the first-pass text. The value 250 ms comes from sub-phase 6.6c: with `vad_min_silence_ms = 100`, the VAD ended the segment and flushed the last word about 203 ms after the last voiced sample, so 250 ms let the flush finish before an early commit. The value needs a new measurement with the defaults of sub-phase 9.1b. A machine whose audio does not come from the satellites removes `input_gain`, so the gain is 1.
 
 `jarvis.toml`:
 
@@ -431,6 +432,7 @@ endpoint_ms = 600
 max_utterance_ms = 8000
 hotwords = true     # second pass: beam search with the names of the house (decision 34)
 hotwords_score = 1.5
+input_gain = 4      # each sample times 4 before the VAD and the STT: the satellites send quiet audio (decision 42)
 
 [tts]
 model_dir = "models/sherpa-onnx-supertonic-3-tts-int8-2026-05-11"
