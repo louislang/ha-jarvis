@@ -16,7 +16,7 @@ This specification uses ASD-STE100 Simplified Technical English (STE).
 | `00-overview.md` | This file: the specification format, technical names, goals, examples and the phase index. |
 | `01-architecture.md` | Layers, ports, the System One model, decisions, latency budget, crates, files, configuration, machines, the reference house and the change map. |
 | `02-rules.md` | Code rules, Python rules, test rules, Quint rules, proof rules, PR rules and the required checks. |
-| `phase-00.md` to `phase-23.md` | One file for each phase. |
+| `phase-00.md` to `phase-24.md` | One file for each phase. |
 
 `CLAUDE.md` at the repository root holds the working rules for code changes. It must agree with `02-rules.md`.
 
@@ -233,3 +233,4 @@ Each line is one PR. The work order follows the rows of this table, not the phas
 | [21 TV Resume and Rewind](phase-21.md) | 21.1 TV resume and rewind · 21.2 Bare resume |
 | [22 Music Shuffle](phase-22.md) | 22.1 Shuffle target · 22.2 Shuffle commands · 22.3 Playlist shuffle |
 | [23 Wake Word Carson](phase-23.md) | 23.1 Clip sessions · 23.2 Clip prompts · 23.3 Clip tab · 23.4 Clip export |
+| [24 Perceived Latency](phase-24.md) | 24.1 Input gain |
