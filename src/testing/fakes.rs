@@ -94,6 +94,8 @@ use crate::domain::training::TrainingSet;
 use crate::ports::Assistant;
 use crate::ports::Change;
 use crate::ports::Classifier;
+use crate::ports::Clip;
+use crate::ports::ClipStore;
 use crate::ports::Clock;
 use crate::ports::Context;
 use crate::ports::Control;
@@ -1387,6 +1389,24 @@ impl MuteStore for FakeMuteStore {
     async fn save(&self, mutes: &[Mute]) -> anyhow::Result<()> {
         anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "no database");
         *lock(&self.mutes) = mutes.to_vec();
+        Ok(())
+    }
+}
+
+/// A `ClipStore` in memory that keeps the added clips with their audio and can fail `add`.
+#[derive(Default)]
+pub struct FakeClipStore {
+    /// Each added clip with its audio, in order.
+    pub clips: Mutex<Vec<(Clip, Audio)>>,
+    /// True when `add` fails.
+    pub fail: AtomicBool,
+}
+
+#[async_trait]
+impl ClipStore for FakeClipStore {
+    async fn add(&self, clip: Clip, audio: Audio) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "no database");
+        lock(&self.clips).push((clip, audio));
         Ok(())
     }
 }
