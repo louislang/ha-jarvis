@@ -20,22 +20,43 @@ You chose these rules (2026-11-23 and 2026-12-12):
 
 **State.** A clip session lives across several requests, but it has no Quint model. All sessions are in one map of `ClipDesk` under one lock. Each event (start, ask result, answer, stop) is one step under that lock. The safety rule is one guard at the start of `handle`: an answer in a live session returns before the dialog, the prediction and the dispatch. A session has no timer task: `answer` and `view` check the timeout when they run. An ask of an ended or replaced session does not run, because each ask carries the number of its session and its turn. The worst failure is one extra prompt, or one normal request that becomes a clip while you record on that satellite. Neither changes the house. The sessions are in memory only, so a restart of Jarvis ends them. `01-architecture.md` section 13 does not list the clip sessions (G19).
 
-As one sub-phase, the work with its tests changes about 1100 lines, which is more than the limit of 400 (`02-rules.md` section 7.1, rule 8). Thus 23.1 has the session desk and the clip store (about 350 lines), 23.2 has the prompts and the `handle` branch (about 250 lines), 23.3 has the Jarvis tab (about 320 lines), and 23.4 has the export command (about 170 lines). The phase adds no domain function, except one more required pool in `validate_pools`.
+As one sub-phase, the work with its tests changes about 1100 lines, which is more than the limit of 400 (`02-rules.md` section 7.1, rule 8). Thus 23.1 has the clip store (about 150 lines), 23.1b has the session desk (about 390 lines), 23.2 has the prompts and the `handle` branch (about 250 lines), 23.3 has the Jarvis tab (about 320 lines), and 23.4 has the export command (about 170 lines). The phase adds no domain function, except one more required pool in `validate_pools`.
 
 ---
 
-### 23.1 Clip Sessions
+### 23.1 Clip Store
 
-**Goal:** Add `ClipDesk`, which keeps the clip sessions of the satellites, and the `ClipStore` port with its SQLite table. Sub-phase 23.2 then gives the answers of a session to the desk, which keeps each one as a clip in `jarvis.db`.
+**Goal:** Add the `ClipStore` port and its SQLite table. Sub-phase 23.1b then keeps each answer of a clip session as a clip in `jarvis.db`.
 
 - **Implements:** G27. **Depends on:** 22.3.
-- **Files:** create `src/app/clips.rs`. Modify `src/ports.rs`, `src/adapters/sqlite.rs`, `src/lib.rs` (the module declaration), `src/testing/fakes.rs`.
+- **Files:** modify `src/ports.rs`, `src/adapters/sqlite.rs`, `src/testing/fakes.rs`.
 
 **Model.**
 
 - `Clip { time, satellite: EntityId, person: EntityId, transcript }` in `src/ports.rs`. `ClipStore::add(clip, audio) -> Result<()>`. The audio is 16-bit mono PCM at 16 kHz, as in the interaction log.
 - The only production adapter is the SQLite adapter of the interaction log, as for `TimerStore` (sub-phase 19.8). Migration step 6 adds the table `clips (id INTEGER PRIMARY KEY, time INTEGER NOT NULL, satellite TEXT NOT NULL, person TEXT NOT NULL, transcript TEXT NOT NULL, audio BLOB NOT NULL)`. `add` inserts one row in `spawn_blocking` (decision 29), and SQLite gives the next `id`. `prune` (sub-phase 12.5b) does not change the table, so the clips stay for a later retrain.
 - `FakeClipStore` in `src/testing/fakes.rs` keeps the added clips and their audio, and can fail `add`.
+- Nothing calls `ClipStore` before sub-phase 23.1b. The port and its adapter are public in the library, so they are not dead code.
+
+**Acceptance criteria.**
+
+- AC-23.1-1: When the SQLite adapter adds two clips and a new adapter on the same database file opens, the table `clips` has both rows with every field and the same samples. A database of schema version 5 migrates to version 6 and keeps the interactions, the timers and the mutes. After `prune` at a time 400 days later, both clips stay.
+
+**Proofs.**
+
+- P-23.1-1. Evidence: test.
+
+---
+
+### 23.1b Clip Sessions
+
+**Goal:** Add `ClipDesk`, which keeps the clip sessions of the satellites and adds their answers to the `ClipStore` of sub-phase 23.1. Sub-phase 23.2 then gives the answers of a session to the desk.
+
+- **Implements:** G27. **Depends on:** 23.1.
+- **Files:** create `src/app/clips.rs`. Modify `src/lib.rs` (the module declaration).
+
+**Model.**
+
 - `ClipDesk::new(store, clock, timeout, cancel, prompts)`: `timeout` is `dialog.timeout_s`, and `cancel` is `dialog.cancel`. `prompts` is the sender of an unbounded channel of `Prompt { satellite, number, turn }`.
 - A session: `person`, `number`, `turn`, `clips` (the number of stored clips) and `waiting: Option<Timestamp>`. `waiting` is `None` while its ask waits in the queue or runs, and else the time at which the ask ended. A session is live when `waiting` is `None`, or when the time of the clock minus `waiting` is `timeout` or less.
 - `start(satellite, person)`: a new session of the satellite with the next number of the desk, `turn = 0`, `clips = 0` and `waiting = None`, in place of an earlier session of the satellite. It sends its prompt.
@@ -50,20 +71,18 @@ As one sub-phase, the work with its tests changes about 1100 lines, which is mor
 
 **Acceptance criteria.**
 
-- AC-23.1-1: When `start` runs for the Kitchen satellite and `person.sam`, the channel gets one prompt for the Kitchen satellite. When `answer` then gets "Carson" with an utterance, `FakeClipStore` has one clip with the Kitchen satellite, `person.sam`, "Carson", the time of `FakeClock` and the samples of the utterance. The result is `Next`, and the channel gets a second prompt with the next turn.
-- AC-23.1-2: When `asked` gives a success at 12:00:00 and `timeout` is 15 s, `answer` at 12:00:15 stores a clip. Without that answer, `answer` at 12:00:16 gives `None`, and a later `answer` also gives `None`. While the prompt has no `asked`, `answer` stores a clip after any time.
-- AC-23.1-3: When the text is "stop", `answer` gives `Cancelled`, `FakeClipStore` has no clip, the channel gets no prompt, and the next `answer` gives `None`.
-- AC-23.1-4: When `stop` runs, or `asked` gives an error, the next `answer` for the satellite gives `None`. A satellite without a session gives `None`.
-- AC-23.1-5: When `start` runs again for the Kitchen satellite, the first prompt is not `current`, and its `asked` does not change `waiting` of the new session. After an `answer`, the prompt of the turn before it is not `current`.
-- AC-23.1-6: When the answer has no utterance, or `FakeClipStore` fails `add`, `answer` gives `Next`, `clips` does not change, and the channel gets the next prompt.
-- AC-23.1-7: When the SQLite adapter adds two clips and a new adapter on the same database file opens, the table `clips` has both rows with every field and the same samples. A database of schema version 5 migrates to version 6 and keeps the interactions, the timers and the mutes. After `prune` at a time 400 days later, both clips stay.
+- AC-23.1b-1: When `start` runs for the Kitchen satellite and `person.sam`, the channel gets one prompt for the Kitchen satellite. When `answer` then gets "Carson" with an utterance, `FakeClipStore` has one clip with the Kitchen satellite, `person.sam`, "Carson", the time of `FakeClock` and the samples of the utterance. The result is `Next`, and the channel gets a second prompt with the next turn.
+- AC-23.1b-2: When `asked` gives a success at 12:00:00 and `timeout` is 15 s, `answer` at 12:00:15 stores a clip. Without that answer, `answer` at 12:00:16 gives `None`, and a later `answer` also gives `None`. While the prompt has no `asked`, `answer` stores a clip after any time.
+- AC-23.1b-3: When the text is "stop", `answer` gives `Cancelled`, `FakeClipStore` has no clip, the channel gets no prompt, and the next `answer` gives `None`.
+- AC-23.1b-4: When `stop` runs, or `asked` gives an error, the next `answer` for the satellite gives `None`. A satellite without a session gives `None`.
+- AC-23.1b-5: When `start` runs again for the Kitchen satellite, the first prompt is not `current`, and its `asked` does not change `waiting` of the new session. After an `answer`, the prompt of the turn before it is not `current`.
+- AC-23.1b-6: When the answer has no utterance, or `FakeClipStore` fails `add`, `answer` gives `Next`, `clips` does not change, and the channel gets the next prompt.
 
 **Proofs.**
 
-- P-23.1-1, P-23.1-3, P-23.1-6. Argument: `answer` runs its steps in order under the lock of the desk. Step 2 checks `is_cancel` (P-10.3-1) before step 3 adds a clip or sends a prompt. Only step 3 sends a prompt, also after a failed `add` or without an utterance, and only a successful `add` changes `clips`.
-- P-23.1-2, P-23.1-4. Argument: step 1 reads the live rule before the other steps. Only a successful `asked` sets `waiting`, and step 1 removes a session that is not live. `stop` and a failed `asked` remove the session.
-- P-23.1-5. Argument: each `start` takes a new number from the counter of the desk, and each `answer` of step 3 adds 1 to `turn`. `current` and `asked` compare both values.
-- P-23.1-7. Evidence: test.
+- P-23.1b-1, P-23.1b-3, P-23.1b-6. Argument: `answer` runs its steps in order under the lock of the desk. Step 2 checks `is_cancel` (P-10.3-1) before step 3 adds a clip or sends a prompt. Only step 3 sends a prompt, also after a failed `add` or without an utterance, and only a successful `add` changes `clips`.
+- P-23.1b-2, P-23.1b-4. Argument: step 1 reads the live rule before the other steps. Only a successful `asked` sets `waiting`, and step 1 removes a session that is not live. `stop` and a failed `asked` remove the session.
+- P-23.1b-5. Argument: each `start` takes a new number from the counter of the desk, and each `answer` of step 3 adds 1 to `turn`. `current` and `asked` compare both values.
 
 ---
 
@@ -71,7 +90,7 @@ As one sub-phase, the work with its tests changes about 1100 lines, which is mor
 
 **Goal:** Ask the prompts of the clip sessions on their satellites, and give each answer of a live session to `ClipDesk` before any other step of `handle`. A session then records one clip after the other, and Jarvis never acts on its answers.
 
-- **Implements:** G27. **Depends on:** 23.1.
+- **Implements:** G27. **Depends on:** 23.1b.
 - **Files:** modify `src/app/conversation.rs`, `src/domain/responses.rs`, `responses.toml`, `src/lib.rs`, `src/testing/fakes.rs`.
 
 **Model.**
@@ -93,9 +112,9 @@ As one sub-phase, the work with its tests changes about 1100 lines, which is mor
 
 **Proofs.**
 
-- P-23.2-1, P-23.2-5. Requires: `AnnounceWhenIdle` (P-4.7-2). Argument: the ask is an item of the announce queue of the satellite, which waits for `idle` (P-4.9c-1). The item checks `current` before the call, and `stop` removes the session (P-23.1-4).
+- P-23.2-1, P-23.2-5. Requires: `AnnounceWhenIdle` (P-4.7-2). Argument: the ask is an item of the announce queue of the satellite, which waits for `idle` (P-4.9c-1). The item checks `current` before the call, and `stop` removes the session (P-23.1b-4).
 - P-23.2-2, P-23.2-3. Argument: `handle` gives the request to `answer` after `hear` and before the dialog, the identification and `route`. Both `Some` arms return there. `answer` sends the next prompt only for `Next` (P-23.1-1, P-23.1-3).
-- P-23.2-4. Argument: `answer` gives `None` for a satellite without a session and for a session that is not live (P-23.1-2), and `None` keeps the steps of `handle`.
+- P-23.2-4. Argument: `answer` gives `None` for a satellite without a session and for a session that is not live (P-23.1b-2), and `None` keeps the steps of `handle`.
 - P-23.2-6 (AC-23.2-6). Ensures: when `validate_pools` returns `Ok`, the pool `clip_prompt` exists. Argument: `validate_pools` requires it before `check_pools`, and returns the first failure (P-4.2-3).
 
 ---
@@ -125,7 +144,7 @@ As one sub-phase, the work with its tests changes about 1100 lines, which is mor
 **Proofs.**
 
 - P-23.3-2. Argument: `start_clips` checks the activity first, as `unmute` does (P-20.11-2). `start` checks the satellite and the person before it changes the sessions or sends a prompt.
-- P-23.3-3. Argument: `stop` removes the session (P-23.1-4), and `view` lists only the sessions in the map.
+- P-23.3-3. Argument: `stop` removes the session (P-23.1b-4), and `view` lists only the sessions in the map.
 - P-23.3-1, P-23.3-4. Evidence: test.
 
 ---

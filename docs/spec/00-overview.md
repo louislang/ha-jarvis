@@ -232,5 +232,5 @@ Each line is one PR. The work order follows the rows of this table, not the phas
 | [20 Stop and Mute](phase-20.md) | 20.1 Stop route · 20.2 Satellite work · 20.3 Stop pauses the music · 20.4 Mute Quint model · 20.5 Mute plan · 20.6 Mute intent · 20.7 Mute desk · 20.8 Timed unmute · 20.8b Training hold · 20.9 Mute store · 20.10 Mute conformance · 20.11 Unmute in the Jarvis tab |
 | [21 TV Resume and Rewind](phase-21.md) | 21.1 TV resume and rewind · 21.2 Bare resume |
 | [22 Music Shuffle](phase-22.md) | 22.1 Shuffle target · 22.2 Shuffle commands · 22.3 Playlist shuffle |
-| [23 Wake Word Carson](phase-23.md) | 23.1 Clip sessions · 23.2 Clip prompts · 23.3 Clip tab · 23.4 Clip export |
+| [23 Wake Word Carson](phase-23.md) | 23.1 Clip store · 23.1b Clip sessions · 23.2 Clip prompts · 23.3 Clip tab · 23.4 Clip export |
 | [24 Perceived Latency](phase-24.md) | 24.1 Input gain |
