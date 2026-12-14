@@ -359,7 +359,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/app/plugins.rs` | Application | Plugin registry: lookup by tool name, result cache and deadline. | 17.1 |
 | `src/app/timers.rs` | Application | `TimerDesk`: the timer table and its store, the timer events of HA, the rings, stop and the mirrors. | 19.9b |
 | `src/app/mute.rs` | Application | `MuteDesk`: the mute requests, the timed mutes, their store and their end. | 20.7 |
-| `src/app/clips.rs` | Application | `ClipDesk`: the clip sessions of the wake word and their clip store. | 23.1 |
+| `src/app/clips.rs` | Application | `ClipDesk`: the clip sessions of the wake word and their clip store. | 23.1b |
 | `src/adapters/ha.rs` | Adapter | `Home` over the HA WebSocket API. | 2.2 |
 | `src/adapters/onnx.rs` | Adapter | `Classifier` and `ModelLoader` with ONNX Runtime. | 3.12 |
 | `src/adapters/files.rs` | Adapter | `Store<T>` with TOML or JSON files and atomic write. `PluginRequests` with Markdown files in a folder (sub-phase 14.12). | 4.3 |
