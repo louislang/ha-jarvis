@@ -174,8 +174,10 @@ flowchart LR
     crate_app_background --> crate_ports
     crate_app_clips --> crate_app_clips
     crate_app_clips --> crate_domain_dialog
+    crate_app_clips --> crate_domain_speaker
     crate_app_clips --> crate_domain_speech
     crate_app_clips --> crate_domain_state
+    crate_app_clips --> crate_domain_state_cache
     crate_app_clips --> crate_ports
     crate_app_conversation --> crate
     crate_app_conversation --> crate_app_background

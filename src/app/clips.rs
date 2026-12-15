@@ -8,13 +8,20 @@ use std::sync::atomic::Ordering;
 use jiff::Timestamp;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use crate::domain::dialog;
+use crate::domain::speaker;
 use crate::domain::speech::Utterance;
 use crate::domain::state::EntityId;
+use crate::domain::state_cache::StateCache;
 use crate::ports::Clip;
+use crate::ports::ClipSession;
 use crate::ports::ClipStore;
+use crate::ports::Clips;
 use crate::ports::Clock;
+use crate::ports::Refusal;
+use crate::ports::Satellite;
 
 /// One ask of the wake word in a clip session.
 #[derive(Clone, Debug, PartialEq)]
@@ -56,6 +63,8 @@ pub struct ClipDesk {
     store: Arc<dyn ClipStore>,
     /// The time of an event.
     clock: Arc<dyn Clock>,
+    /// The hot cache, which has the satellites and the people.
+    cache: watch::Receiver<StateCache>,
     /// The time after the end of an ask that ends its session: `dialog.timeout_s`.
     timeout_s: u64,
     /// The cancel phrases: `dialog.cancel`.
@@ -70,11 +79,12 @@ pub struct ClipDesk {
 
 impl ClipDesk {
     /// A desk with no sessions on `store` and `clock`, with the dialog timeout `timeout_s`, the
-    /// cancel phrases `cancel` and the sender of `prompts`.
+    /// cancel phrases `cancel`, the sender of `prompts` and the hot cache `cache`.
     #[must_use]
     pub fn new(
         store: Arc<dyn ClipStore>,
         clock: Arc<dyn Clock>,
+        cache: watch::Receiver<StateCache>,
         timeout_s: u64,
         cancel: Vec<String>,
         prompts: UnboundedSender<Prompt>,
@@ -82,6 +92,7 @@ impl ClipDesk {
         Self {
             store,
             clock,
+            cache,
             timeout_s,
             cancel,
             prompts,
@@ -92,7 +103,12 @@ impl ClipDesk {
 
     /// Starts a session of `satellite` and `person` in place of an earlier session of the
     /// satellite, and sends its prompt.
-    pub async fn start(&self, satellite: &str, person: EntityId) {
+    ///
+    /// # Errors
+    ///
+    /// `Invalid` when the hot cache has no such satellite or person. No session starts.
+    pub async fn start(&self, satellite: &str, person: EntityId) -> Result<(), Refusal> {
+        self.check(satellite, &person)?;
         let mut sessions = self.sessions.lock().await;
         let number = self.next.fetch_add(1, Ordering::SeqCst);
         let session = Session {
@@ -104,6 +120,36 @@ impl ClipDesk {
         };
         sessions.insert(satellite.to_owned(), session);
         self.ask(satellite, number, 0);
+        Ok(())
+    }
+
+    /// Refuses a satellite or a person that the hot cache does not have, and names the value.
+    fn check(&self, satellite: &str, person: &EntityId) -> Result<(), Refusal> {
+        let cache = self.cache.borrow();
+        let mut satellites = satellites(&cache).into_iter();
+        let mut people = speaker::people(&cache).into_iter();
+        if !satellites.any(|known| known.satellite.0 == satellite) {
+            return Err(Refusal::Invalid(format!("{satellite} is not a satellite")));
+        }
+        if !people.any(|known| known.entity == *person) {
+            return Err(Refusal::Invalid(format!("{} is not a person", person.0)));
+        }
+        Ok(())
+    }
+
+    /// The satellites of the hot cache and the live sessions. A session that is not live leaves.
+    pub async fn view(&self) -> Clips {
+        let mut sessions = self.sessions.lock().await;
+        sessions.retain(|_, session| self.live(session, self.clock.now()));
+        let live = sessions.iter().map(|(satellite, session)| ClipSession {
+            satellite: EntityId(satellite.clone()),
+            person: session.person.clone(),
+            clips: session.clips,
+        });
+        Clips {
+            satellites: satellites(&self.cache.borrow()),
+            sessions: live.collect(),
+        }
     }
 
     /// True when the session of the satellite of `prompt` has its number and turn, and waits for
@@ -198,6 +244,21 @@ impl ClipDesk {
     }
 }
 
+/// Each `assist_satellite` entity of `cache` with its name, in entity ID order.
+fn satellites(cache: &StateCache) -> Vec<Satellite> {
+    let entities = cache.entities.iter();
+    let entities =
+        entities.filter(|entity| StateCache::in_domain(&entity.entity_id.0, "assist_satellite"));
+    let mut satellites: Vec<Satellite> = entities
+        .map(|entity| Satellite {
+            satellite: entity.entity_id.clone(),
+            name: entity.name.clone(),
+        })
+        .collect();
+    satellites.sort_by(|first, second| first.satellite.0.cmp(&second.satellite.0));
+    satellites
+}
+
 /// The session in `sessions` of the satellite of `prompt` while the ask of `prompt` waits or runs.
 fn asking<'sessions>(
     sessions: &'sessions mut BTreeMap<String, Session>,
@@ -216,6 +277,7 @@ mod tests {
 
     use super::*;
     use crate::domain::speech::Audio;
+    use crate::testing::fakes;
     use crate::testing::fakes::FakeClipStore;
     use crate::testing::fakes::SetClock;
 
@@ -237,7 +299,8 @@ mod tests {
         let clock = Arc::new(SetClock(StdMutex::new(at(0))));
         let (sender, prompts) = tokio::sync::mpsc::unbounded_channel();
         let cancel = vec!["stop".to_owned()];
-        let desk = ClipDesk::new(store.clone(), clock.clone(), 15, cancel, sender);
+        let cache = watch::channel(fakes::house_with_sam()).1;
+        let desk = ClipDesk::new(store.clone(), clock.clone(), cache, 15, cancel, sender);
         (store, clock, desk, prompts)
     }
 
@@ -284,7 +347,7 @@ mod tests {
     #[tokio::test]
     async fn ac_23_1b_1_an_answer_is_a_clip_and_asks_again() -> anyhow::Result<()> {
         let (store, _clock, desk, mut prompts) = rig();
-        desk.start(KITCHEN, sam()).await;
+        desk.start(KITCHEN, sam()).await.expect("a session");
         let first = prompts.try_recv()?;
         assert_eq!(first.satellite, KITCHEN);
         assert_eq!(say(&desk, KITCHEN, "Carson").await, Some(ClipAnswer::Next));
@@ -305,7 +368,7 @@ mod tests {
         let (store, clock, desk, mut prompts) = rig();
         let office = "assist_satellite.carson_office";
         for satellite in [KITCHEN, office] {
-            desk.start(satellite, sam()).await;
+            desk.start(satellite, sam()).await.expect("a session");
             desk.asked(&prompts.try_recv()?, Ok(())).await;
         }
         set(&clock, 15);
@@ -323,7 +386,7 @@ mod tests {
     #[tokio::test]
     async fn ac_23_1b_3_a_cancel_phrase_ends_the_session() -> anyhow::Result<()> {
         let (store, _clock, desk, mut prompts) = rig();
-        desk.start(KITCHEN, sam()).await;
+        desk.start(KITCHEN, sam()).await.expect("a session");
         prompts.try_recv()?;
         let stop = say(&desk, KITCHEN, "stop").await;
         assert_eq!(stop, Some(ClipAnswer::Cancelled));
@@ -337,10 +400,10 @@ mod tests {
     #[tokio::test]
     async fn ac_23_1b_4_stop_and_a_failed_ask_end_the_session() -> anyhow::Result<()> {
         let (_store, _clock, desk, mut prompts) = rig();
-        desk.start(KITCHEN, sam()).await;
+        desk.start(KITCHEN, sam()).await.expect("a session");
         desk.stop(KITCHEN).await;
         assert_eq!(say(&desk, KITCHEN, "Carson").await, None);
-        desk.start(KITCHEN, sam()).await;
+        desk.start(KITCHEN, sam()).await.expect("a session");
         prompts.try_recv()?;
         let failed = Err(anyhow::anyhow!("no satellite"));
         desk.asked(&prompts.try_recv()?, failed).await;
@@ -354,8 +417,8 @@ mod tests {
     #[tokio::test]
     async fn ac_23_1b_5_an_old_prompt_is_not_current() -> anyhow::Result<()> {
         let (_store, clock, desk, mut prompts) = rig();
-        desk.start(KITCHEN, sam()).await;
-        desk.start(KITCHEN, sam()).await;
+        desk.start(KITCHEN, sam()).await.expect("a session");
+        desk.start(KITCHEN, sam()).await.expect("a session");
         let (old, new) = (prompts.try_recv()?, prompts.try_recv()?);
         assert!(!desk.current(&old).await, "the first prompt is not current");
         desk.asked(&old, Ok(())).await;
@@ -370,7 +433,7 @@ mod tests {
     #[tokio::test]
     async fn ac_23_1b_6_an_answer_without_a_clip_asks_again() -> anyhow::Result<()> {
         let (store, _clock, desk, mut prompts) = rig();
-        desk.start(KITCHEN, sam()).await;
+        desk.start(KITCHEN, sam()).await.expect("a session");
         say(&desk, KITCHEN, "Carson").await;
         assert_eq!(
             desk.answer(KITCHEN, "Carson", None).await,

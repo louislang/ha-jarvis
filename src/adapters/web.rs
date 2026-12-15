@@ -33,6 +33,7 @@ use crate::domain::feedback::Value;
 use crate::domain::learn::LearnedIntent;
 use crate::domain::speech::Audio;
 use crate::domain::state::EntityId;
+use crate::ports::Clips;
 use crate::ports::Clock;
 use crate::ports::Control;
 use crate::ports::Filter;
@@ -117,11 +118,20 @@ struct SpeakerBody {
     person: Option<EntityId>,
 }
 
-/// The body of `POST api/unmute`.
+/// The body of `POST api/unmute` and `POST api/clips/stop`.
 #[derive(Deserialize)]
 struct UnmuteBody {
     /// The `assist_satellite` entity.
     satellite: String,
+}
+
+/// The body of `POST api/clips`.
+#[derive(Deserialize)]
+struct ClipsBody {
+    /// The `assist_satellite` entity.
+    satellite: String,
+    /// The `person` entity of the speaker.
+    person: EntityId,
 }
 
 /// Serves the routes of `web` on `listener` until `shutdown` completes, then waits for the open
@@ -157,7 +167,9 @@ fn router(web: Web) -> Router {
         .route("/settings", routing::get(settings).post(save))
         .route("/mutes", routing::get(mutes))
         .route("/unmute", routing::post(unmute))
-        .layer(middleware::from_fn_with_state(Arc::clone(&web), authorize));
+        .route("/clips", routing::get(clips).post(start_clips))
+        .route("/clips/stop", routing::post(stop_clips))
+        .layer(middleware::from_fn_with_state(web.clone(), authorize));
     Router::new()
         .route("/", routing::get(Html(PAGE)))
         .nest("/api", api)
@@ -335,6 +347,22 @@ async fn mutes(State(web): State<Arc<Web>>) -> Json<Vec<Muted>> {
 /// Unmutes the satellite of `body`, and gives the [`answer`].
 async fn unmute(State(web): State<Arc<Web>>, Json(body): Json<UnmuteBody>) -> Response {
     answer(web.control.unmute(&body.satellite).await)
+}
+
+/// The satellites and the live clip sessions.
+async fn clips(State(web): State<Arc<Web>>) -> Json<Clips> {
+    Json(web.control.clips().await)
+}
+
+/// Starts the clip session of `body`, and gives the [`answer`].
+async fn start_clips(State(web): State<Arc<Web>>, Json(body): Json<ClipsBody>) -> Response {
+    answer(web.control.start_clips(&body.satellite, body.person).await)
+}
+
+/// Ends the clip session of the satellite of `body`.
+async fn stop_clips(State(web): State<Arc<Web>>, Json(body): Json<UnmuteBody>) -> StatusCode {
+    web.control.stop_clips(&body.satellite).await;
+    StatusCode::NO_CONTENT
 }
 
 /// 204 for `result`, or 400 with the message of an invalid value, 409 while another save or a
@@ -665,6 +693,25 @@ mod tests {
         let page = reqwest::get(api.trim_end_matches("api/")).await?;
         let html = page.text().await?;
         for element in [r#"<section id="mutes">"#, "'api/mutes'", "'api/unmute'"] {
+            assert!(html.contains(element), "the page has no {element}");
+        }
+        Ok(())
+    }
+
+    /// AC-23.3-4.
+    #[tokio::test]
+    async fn ac_23_3_4_page_has_the_clip_section_and_its_requests() -> anyhow::Result<()> {
+        let api = start(Arc::new(review()?), ONLINE).await?;
+        let page = reqwest::get(api.trim_end_matches("api/")).await?;
+        let html = page.text().await?;
+        for element in [
+            r#"id="clips""#,
+            r#"<select class="clip-satellite""#,
+            r#"<select class="clip-person""#,
+            "fetch('api/clips'",
+            "post('api/clips',",
+            "post('api/clips/stop',",
+        ] {
             assert!(html.contains(element), "the page has no {element}");
         }
         Ok(())

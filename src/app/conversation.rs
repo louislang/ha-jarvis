@@ -7511,7 +7511,8 @@ mod tests {
     /// Starts the clip session of the satellite and `person.sam` in `clipping`.
     async fn start_clips(clipping: &Clipping) {
         let sam = EntityId("person.sam".to_owned());
-        clipping.conversation.clips.start(SATELLITE, sam).await;
+        let started = clipping.conversation.clips.start(SATELLITE, sam).await;
+        started.expect("a session");
     }
 
     /// Lets the queue items that wait for the margin run.
