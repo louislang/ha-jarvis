@@ -77,6 +77,8 @@ use crate::app::background::Habits;
 use crate::app::background::HabitsTask;
 use crate::app::background::Learning;
 use crate::app::background::Prefetch;
+use crate::app::clips::ClipDesk;
+use crate::app::clips::Prompt;
 use crate::app::conversation::Change;
 use crate::app::conversation::Conversation;
 use crate::app::conversation::Desks;
@@ -1619,8 +1621,11 @@ type Started = (
     Arc<LiveModels>,
 );
 
-/// The timer and the mute desks of an app and the receiver of its timer changes.
-type Timing = (Desks, UnboundedReceiver<TimerInput>);
+/// The desks of an app and the receivers of its timer changes and its clip prompts.
+type Timing = (Desks, Inputs);
+
+/// The receivers of the timer changes and the clip prompts of an app.
+type Inputs = (UnboundedReceiver<TimerInput>, UnboundedReceiver<Prompt>);
 
 /// The house and the mute desk, which a local training run holds.
 type House = (Arc<dyn Home>, Arc<MuteDesk>);
@@ -2136,17 +2141,21 @@ fn started(
     started
 }
 
-/// Starts the prefetch with `activation`, `habits` and `config`, and the timer desk on `inputs`.
+/// Starts the prefetch with `activation`, `habits` and `config`, the timer desk on the timer
+/// changes of `inputs` and the asks of its clip prompts.
 fn start_background(
     conversation: Conversation,
-    inputs: UnboundedReceiver<TimerInput>,
+    (inputs, prompts): Inputs,
     (activation, habits): (Activation, Arc<Habits>),
     config: &Config,
 ) -> AbortOnDropHandle<()> {
     let prefetch = Prefetch::new(conversation.clone(), activation, habits, config);
     let prefetch = AbortOnDropHandle::new(app::background::start_prefetch(prefetch));
     AbortOnDropHandle::new(tokio::spawn(async move {
-        conversation.run_timers(inputs).await;
+        tokio::join!(
+            conversation.run_timers(inputs),
+            conversation.run_clips(prompts)
+        );
         // The prefetch task runs until the app drops.
         let _ = prefetch.await;
     }))
@@ -2357,7 +2366,7 @@ fn process_trainer(config: &Config) -> ProcessTrainer {
 
 /// Starts the sync of a hot cache with `home`, and the pools task of the source pools `pools` and
 /// the habit task of `config` on it. Gives the hot cache, its announce queues, the two tasks, and
-/// the desks on it with the timer changes of the sync.
+/// the desks on it with the timer changes of the sync and the clip prompts.
 ///
 /// # Errors
 ///
@@ -2369,8 +2378,8 @@ async fn start_tasks(
 ) -> anyhow::Result<Synced> {
     let (cache, queues, inputs) = start_sync(Arc::clone(home), config);
     let (task, habits) = start_stores(config, pools, &cache)?;
-    let desks = start_desks(config, &cache, home).await?;
-    Ok((cache, queues, task, habits, (desks, inputs)))
+    let (desks, prompts) = start_desks(config, &cache, home).await?;
+    Ok((cache, queues, task, habits, (desks, (inputs, prompts))))
 }
 
 /// Starts the pools task of the source pools `pools` and the saved pools of `config`, and the
@@ -2603,8 +2612,9 @@ fn start_sync(
     (receiver, Arc::new(queues), inputs)
 }
 
-/// The timer desk and the mute desk on the log database of `config`, the mute desk also on
-/// `cache`, `home` and the system time.
+/// The timer, the mute and the clip desks on the log database of `config`, the mute desk also on
+/// `cache` and `home`, the mute and the clip desks on the system time. Also the receiver of the
+/// clip prompts.
 ///
 /// # Errors
 ///
@@ -2613,15 +2623,26 @@ async fn start_desks(
     config: &Config,
     cache: &watch::Receiver<StateCache>,
     home: &Arc<dyn Home>,
-) -> anyhow::Result<Desks> {
+) -> anyhow::Result<(Desks, UnboundedReceiver<Prompt>)> {
     let store = Arc::new(SqliteLog::open(&config.log)?);
-    let timers = TimerDesk::new(Arc::clone(&store) as _, config.dialog.choice_similarity).await;
-    let clock = Arc::new(SystemClock);
+    let (dialog, clock) = (&config.dialog, Arc::new(SystemClock));
+    let timers = TimerDesk::new(Arc::clone(&store) as _, dialog.choice_similarity).await;
+    let (sender, prompts) = tokio::sync::mpsc::unbounded_channel();
+    let (timeout, cancel) = (dialog.timeout_s, dialog.cancel.clone());
+    let clips = ClipDesk::new(
+        Arc::clone(&store) as _,
+        Arc::clone(&clock) as _,
+        timeout,
+        cancel,
+        sender,
+    );
     let mutes = MuteDesk::new(Arc::clone(home), clock, cache.clone(), store).await;
-    Ok(Desks {
+    let desks = Desks {
         timers: Arc::new(timers),
         mutes,
-    })
+        clips: Arc::new(clips),
+    };
+    Ok((desks, prompts))
 }
 
 /// Starts a task that pre-renders `pools` with `speech` for the area names of the first snapshot

@@ -46,6 +46,7 @@ use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
 use tokio::io::BufReader;
 use tokio::net::TcpStream;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tracing::Dispatch;
@@ -55,6 +56,8 @@ use crate::Config;
 use crate::CurrentClassifier;
 use crate::Device;
 use crate::adapters::supertonic::SupertonicTts;
+use crate::app::clips::ClipDesk;
+use crate::app::clips::Prompt;
 use crate::app::conversation::Desks;
 use crate::app::conversation::Speakers;
 use crate::app::mute::MuteDesk;
@@ -159,13 +162,27 @@ pub(crate) fn timer_desk() -> Arc<TimerDesk> {
     Arc::new(futures::executor::block_on(TimerDesk::new(store, 0.85)))
 }
 
-/// The desks of `timer_desk` and a mute desk on `cache`.
+/// The desks of `timer_desk`, a mute desk on `cache` and a `clip_desk` whose prompts go nowhere.
 #[must_use]
 pub(crate) fn desks(cache: &watch::Receiver<StateCache>) -> Desks {
+    let clock = Arc::new(FakeClock(Timestamp::UNIX_EPOCH));
     Desks {
         timers: timer_desk(),
         mutes: mute_desk(cache),
+        clips: clip_desk(clock).1,
     }
+}
+
+/// A clip desk on a new `FakeClipStore` and `clock`, with a timeout of 15 s and the cancel phrase
+/// "stop". Also the store and the receiver of its prompts.
+pub(crate) fn clip_desk(
+    clock: Arc<dyn Clock>,
+) -> (Arc<FakeClipStore>, Arc<ClipDesk>, UnboundedReceiver<Prompt>) {
+    let store = Arc::new(FakeClipStore::default());
+    let (sender, prompts) = tokio::sync::mpsc::unbounded_channel();
+    let cancel = vec!["stop".to_owned()];
+    let desk = ClipDesk::new(Arc::clone(&store) as _, clock, 15, cancel, sender);
+    (store, Arc::new(desk), prompts)
 }
 
 /// A mute desk on a `FakeHome` and `cache`, with the clock at the Unix epoch.
