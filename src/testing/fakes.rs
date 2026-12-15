@@ -99,6 +99,7 @@ use crate::ports::Change;
 use crate::ports::Classifier;
 use crate::ports::Clip;
 use crate::ports::ClipStore;
+use crate::ports::Clips;
 use crate::ports::Clock;
 use crate::ports::Context;
 use crate::ports::Control;
@@ -174,15 +175,26 @@ pub(crate) fn desks(cache: &watch::Receiver<StateCache>) -> Desks {
 }
 
 /// A clip desk on a new `FakeClipStore` and `clock`, with a timeout of 15 s and the cancel phrase
-/// "stop". Also the store and the receiver of its prompts.
+/// "stop", on the [`house_with_sam`]. Also the store and the receiver of its prompts.
 pub(crate) fn clip_desk(
     clock: Arc<dyn Clock>,
 ) -> (Arc<FakeClipStore>, Arc<ClipDesk>, UnboundedReceiver<Prompt>) {
     let store = Arc::new(FakeClipStore::default());
     let (sender, prompts) = tokio::sync::mpsc::unbounded_channel();
     let cancel = vec!["stop".to_owned()];
-    let desk = ClipDesk::new(Arc::clone(&store) as _, clock, 15, cancel, sender);
+    let cache = watch::channel(house_with_sam()).1;
+    let desk = ClipDesk::new(Arc::clone(&store) as _, clock, cache, 15, cancel, sender);
     (store, Arc::new(desk), prompts)
+}
+
+/// The hot cache of the reference house with the person `person.sam`.
+pub(crate) fn house_with_sam() -> StateCache {
+    let sam = json!({ "entity_id": "person.sam", "state": "home", "attributes": {},
+        "last_updated": "2026-11-22T12:00:00Z", "context": { "id": "c1" } });
+    let sam: State = serde_json::from_value(sam).expect("a person state");
+    let mut snapshot = house();
+    snapshot.states.push(sam);
+    StateCache::load(snapshot)
 }
 
 /// A mute desk on a `FakeHome` and `cache`, with the clock at the Unix epoch.
@@ -1710,6 +1722,16 @@ impl Control for FakeControl {
     async fn unmute(&self, _: &str) -> Result<(), Refusal> {
         self.refusal.clone().map_or(Ok(()), Err)
     }
+
+    async fn clips(&self) -> Clips {
+        Clips::default()
+    }
+
+    async fn start_clips(&self, _: &str, _: EntityId) -> Result<(), Refusal> {
+        self.refusal.clone().map_or(Ok(()), Err)
+    }
+
+    async fn stop_clips(&self, _: &str) {}
 }
 
 /// A `Clock` that always gives one time.

@@ -108,6 +108,7 @@ use crate::domain::speaker::PersonTrackers;
 use crate::domain::speaker::Satellite;
 use crate::domain::speech::Audio;
 use crate::domain::speech::CommitPolicy;
+use crate::domain::state::EntityId;
 use crate::domain::state::Snapshot;
 use crate::domain::state_cache::StateCache;
 use crate::domain::timers::TimerInput;
@@ -118,6 +119,7 @@ use crate::domain::training::TrainingState;
 use crate::ports::Activity;
 use crate::ports::Assistant;
 use crate::ports::Classifier;
+use crate::ports::Clips;
 use crate::ports::Clock;
 use crate::ports::Control;
 use crate::ports::Handled;
@@ -865,7 +867,7 @@ pub enum Ended {
     Stop,
 }
 
-/// The status, the activity and the mute desk that the training trigger and the [`Controller`] share.
+/// The status, the activity and the desks that the training trigger and the [`Controller`] share.
 #[derive(Clone, Default)]
 struct Shared {
     /// The sender of the status channel.
@@ -874,12 +876,15 @@ struct Shared {
     activity: Arc<Mutex<Activity>>,
     /// The mute desk of the app. A control without an app has none.
     mutes: Option<Arc<MuteDesk>>,
+    /// The clip desk of the app. A control without an app has none.
+    clips: Option<Arc<ClipDesk>>,
 }
 
-/// A [`Shared`] with the mute desk of `house`.
-fn shared((_, mutes): &House) -> Shared {
+/// A [`Shared`] with the mute desk and the clip desk of `house`.
+fn shared((_, mutes, clips): &House) -> Shared {
     Shared {
         mutes: Some(Arc::clone(mutes)),
+        clips: Some(Arc::clone(clips)),
         ..Shared::default()
     }
 }
@@ -895,6 +900,8 @@ struct Controller {
     activity: Arc<Mutex<Activity>>,
     /// The mute desk of the muted satellites, if any.
     mutes: Option<Arc<MuteDesk>>,
+    /// The clip desk of the clip sessions, if any.
+    clips: Option<Arc<ClipDesk>>,
     /// Notified after a save.
     restart: Notify,
 }
@@ -908,6 +915,7 @@ impl Controller {
             status: shared.status,
             activity: shared.activity,
             mutes: shared.mutes,
+            clips: shared.clips,
             restart: Notify::new(),
             config,
         }
@@ -936,6 +944,11 @@ impl Controller {
             () = shutdown => {}
             () = self.restart.notified() => {}
         }
+    }
+
+    /// True while a training run is active.
+    fn training(&self) -> bool {
+        matches!(self.activity.lock().as_deref(), Ok(Activity::Training))
     }
 
     /// `Restart` after a save, which keeps the status `restarting`. Else sets `Offline` and gives
@@ -991,11 +1004,29 @@ impl Control for Controller {
     }
 
     async fn unmute(&self, satellite: &str) -> Result<(), Refusal> {
-        if matches!(self.activity.lock().as_deref(), Ok(Activity::Training)) {
+        if self.training() {
             return Err(Refusal::Busy);
         }
         let mutes = self.mutes.as_ref().ok_or(Refusal::Missing)?;
         mutes.release(satellite).await
+    }
+
+    async fn clips(&self) -> Clips {
+        let view = self.clips.as_ref().map(|clips| clips.view());
+        OptionFuture::from(view).await.unwrap_or_default()
+    }
+
+    async fn start_clips(&self, satellite: &str, person: EntityId) -> Result<(), Refusal> {
+        if self.training() {
+            return Err(Refusal::Busy);
+        }
+        let clips = self.clips.as_ref().ok_or(Refusal::Missing)?;
+        clips.start(satellite, person).await
+    }
+
+    async fn stop_clips(&self, satellite: &str) {
+        let stop = self.clips.as_ref().map(|clips| clips.stop(satellite));
+        OptionFuture::from(stop).await;
     }
 }
 
@@ -1627,8 +1658,8 @@ type Timing = (Desks, Inputs);
 /// The receivers of the timer changes and the clip prompts of an app.
 type Inputs = (UnboundedReceiver<TimerInput>, UnboundedReceiver<Prompt>);
 
-/// The house and the mute desk, which a local training run holds.
-type House = (Arc<dyn Home>, Arc<MuteDesk>);
+/// The house and the mute desk, which a local training run holds, and the clip desk.
+type House = (Arc<dyn Home>, Arc<MuteDesk>, Arc<ClipDesk>);
 
 /// The house, the live models, the sender of the error text of a failed `restore` and the
 /// [`Shared`] of a training run.
@@ -2311,7 +2342,7 @@ fn trigger(
     catalog: &Arc<Catalog>,
     cache: &watch::Receiver<StateCache>,
     runpod: Option<Arc<dyn Trainer>>,
-    ((home, mutes), models, stop, shared): Pausing,
+    ((home, mutes, _), models, stop, shared): Pausing,
 ) -> anyhow::Result<Arc<Trigger>> {
     let train = &config.train;
     let training = Training {
@@ -2521,9 +2552,13 @@ async fn load_models(
     Ok((models, listener, activation, recorded))
 }
 
-/// The house `home` with the mute desk of `desks`, and `models`, for a training run.
+/// The house `home` with the mute and the clip desks of `desks`, and `models`, for a training run.
 fn held(home: &Arc<dyn Home>, desks: &Desks, models: &Arc<LiveModels>) -> (House, Arc<LiveModels>) {
-    let house = (Arc::clone(home), Arc::clone(&desks.mutes));
+    let house = (
+        Arc::clone(home),
+        Arc::clone(&desks.mutes),
+        Arc::clone(&desks.clips),
+    );
     (house, Arc::clone(models))
 }
 
@@ -2613,7 +2648,7 @@ fn start_sync(
 }
 
 /// The timer, the mute and the clip desks on the log database of `config`, the mute desk also on
-/// `cache` and `home`, the mute and the clip desks on the system time. Also the receiver of the
+/// `home`, the mute and the clip desks on `cache` and the system time. Also the receiver of the
 /// clip prompts.
 ///
 /// # Errors
@@ -2632,6 +2667,7 @@ async fn start_desks(
     let clips = ClipDesk::new(
         Arc::clone(&store) as _,
         Arc::clone(&clock) as _,
+        cache.clone(),
         timeout,
         cancel,
         sender,
@@ -2851,6 +2887,7 @@ mod tests {
     use crate::domain::responses::Pool;
     use crate::domain::responses::Pools;
     use crate::domain::responses::Response;
+    use crate::domain::speech::Utterance;
     use crate::domain::state_cache::StateCache;
     use crate::domain::training;
     use crate::ports::ModelLoader;
@@ -4691,13 +4728,18 @@ mod tests {
     }
 
     /// Serves a `Controller` with `activity` and the mute desk `mutes` on a local port with the web
-    /// token `token`, and gives the URL of `api/`.
-    async fn serve_shared(activity: Activity, mutes: Arc<MuteDesk>) -> anyhow::Result<String> {
+    /// token `token`, with the clip desk `clips`, and gives the URL of `api/`.
+    async fn serve_shared(
+        activity: Activity,
+        mutes: Arc<MuteDesk>,
+        clips: Option<Arc<ClipDesk>>,
+    ) -> anyhow::Result<String> {
         let folder = tempfile::tempdir()?;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let shared = Shared {
             activity: Arc::new(Mutex::new(activity)),
             mutes: Some(mutes),
+            clips,
             ..Shared::default()
         };
         let url = format!("http://{}/api/", listener.local_addr()?);
@@ -4731,7 +4773,7 @@ mod tests {
         let (cache, desk) = mute_desk(&Arc::default());
         fakes::switch_kitchen(&cache, "on", 1);
         fakes::mute_kitchen(&desk, Some("ten minutes")).await?;
-        let url = serve_shared(Activity::Idle, desk).await?;
+        let url = serve_shared(Activity::Idle, desk, None).await?;
         let mutes = get_mutes(&url).await?;
         let expected = [
             muted_room("bedroom", "Bedroom", None),
@@ -4750,7 +4792,7 @@ mod tests {
         let home = Arc::default();
         let (cache, desk) = mute_desk(&home);
         fakes::switch_kitchen(&cache, "on", 1);
-        let url = serve_shared(activity, desk).await?;
+        let url = serve_shared(activity, desk, None).await?;
         let request = reqwest::Client::new().post(format!("{url}unmute"));
         let body = json!({ "satellite": entity });
         let response = request.bearer_auth("token").json(&body).send().await?;
@@ -4770,6 +4812,98 @@ mod tests {
         assert_eq!(unmuted, (204, vec![off]));
         let missing = post_unmute(Activity::Idle, "assist_satellite.nowhere").await?;
         assert_eq!(missing.0, 404);
+        Ok(())
+    }
+
+    /// The Kitchen satellite.
+    const KITCHEN: &str = "assist_satellite.carson_kitchen";
+
+    /// Serves a clip desk of [`fakes::clip_desk`] with `activity` as [`serve_shared`] does. Gives
+    /// the desk, the URL of `api/` and the receiver of its prompts.
+    async fn serve_clips(
+        activity: Activity,
+    ) -> anyhow::Result<(Arc<ClipDesk>, String, UnboundedReceiver<Prompt>)> {
+        let (_, clips, prompts) = fakes::clip_desk(Arc::new(FakeClock(Timestamp::UNIX_EPOCH)));
+        let mutes = mute_desk(&Arc::default()).1;
+        let url = serve_shared(activity, mutes, Some(Arc::clone(&clips))).await?;
+        Ok((clips, url, prompts))
+    }
+
+    /// The body of `GET api/clips` on the server at `url`.
+    async fn get_clips(url: &str) -> anyhow::Result<Value> {
+        let request = reqwest::Client::new().get(format!("{url}clips"));
+        Ok(request.bearer_auth("token").send().await?.json().await?)
+    }
+
+    /// The status and the body of `POST api/<path>` with `body` on the server at `url`.
+    async fn post_clips(url: &str, path: &str, body: Value) -> anyhow::Result<(u16, String)> {
+        let request = reqwest::Client::new().post(format!("{url}{path}"));
+        let response = request.bearer_auth("token").json(&body).send().await?;
+        Ok((response.status().as_u16(), response.text().await?))
+    }
+
+    /// The satellites of the reference house in `GET api/clips`.
+    fn house_satellites() -> [Value; 4] {
+        ["Bedroom", "Kitchen", "Living Room", "Office"].map(|room| {
+            let entity = room.to_lowercase().replace(' ', "_");
+            let satellite = format!("assist_satellite.carson_{entity}");
+            json!({ "satellite": satellite, "name": format!("Carson {room} Assist Satellite") })
+        })
+    }
+
+    /// AC-23.3-1.
+    #[tokio::test]
+    async fn ac_23_3_1_clips_give_the_satellites_and_the_sessions() -> anyhow::Result<()> {
+        let (clips, url, _prompts) = serve_clips(Activity::Idle).await?;
+        let sam = json!({ "satellite": KITCHEN, "person": "person.sam" });
+        assert_eq!(post_clips(&url, "clips", sam).await?.0, 204);
+        for _ in 0..2 {
+            let audio = Audio {
+                samples: vec![1],
+                rate: 16_000,
+            };
+            let utterance = Utterance {
+                text: "Carson".to_owned(),
+                audio,
+                time: Timestamp::UNIX_EPOCH,
+                voice_end: None,
+            };
+            clips.answer(KITCHEN, "Carson", Some(utterance)).await;
+        }
+        let sessions = [json!({ "satellite": KITCHEN, "person": "person.sam", "clips": 2 })];
+        let expected = json!({ "satellites": house_satellites(), "sessions": sessions });
+        assert_eq!(get_clips(&url).await?, expected);
+        Ok(())
+    }
+
+    /// AC-23.3-2.
+    #[tokio::test]
+    async fn ac_23_3_2_record_needs_a_satellite_a_person_and_no_training() -> anyhow::Result<()> {
+        let (_clips, url, mut prompts) = serve_clips(Activity::Idle).await?;
+        let sam = json!({ "satellite": KITCHEN, "person": "person.sam" });
+        assert_eq!(post_clips(&url, "clips", sam.clone()).await?.0, 204);
+        assert_eq!(prompts.try_recv()?.satellite, KITCHEN);
+        let nobody = json!({ "satellite": KITCHEN, "person": "person.nobody" });
+        let light = json!({ "satellite": "light.kitchen", "person": "person.sam" });
+        for (body, value) in [(nobody, "person.nobody"), (light, "light.kitchen")] {
+            let (status, message) = post_clips(&url, "clips", body).await?;
+            assert!(status == 400 && message.contains(value), "{message}");
+        }
+        assert!(prompts.try_recv().is_err(), "a refused start sent a prompt");
+        let busy = serve_clips(Activity::Training).await?.1;
+        assert_eq!(post_clips(&busy, "clips", sam).await?.0, 409);
+        Ok(())
+    }
+
+    /// AC-23.3-3.
+    #[tokio::test]
+    async fn ac_23_3_3_stop_ends_the_session() -> anyhow::Result<()> {
+        let (_clips, url, _prompts) = serve_clips(Activity::Idle).await?;
+        let sam = json!({ "satellite": KITCHEN, "person": "person.sam" });
+        assert_eq!(post_clips(&url, "clips", sam).await?.0, 204);
+        let stop = json!({ "satellite": KITCHEN });
+        assert_eq!(post_clips(&url, "clips/stop", stop).await?.0, 204);
+        assert_eq!(get_clips(&url).await?["sessions"], json!([]));
         Ok(())
     }
 

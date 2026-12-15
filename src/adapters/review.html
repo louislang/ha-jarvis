@@ -223,6 +223,11 @@
   </article>
 </template>
 <section id="configuration" role="tabpanel" hidden>
+  <fieldset id="clips"><legend>Wake word clips</legend>
+    <div class="toolbar"><select class="clip-satellite" aria-label="Satellite"></select>
+      <select class="clip-person" aria-label="Person"></select><button id="record" type="button">Record</button></div>
+    <div id="clip-sessions"></div></fieldset>
+  <template id="clip-session"><div class="clip-session toolbar"><span class="name"></span><button class="stop" type="button">Stop</button></div></template>
   <form id="settings">
     <div id="fields"></div>
     <div class="actions">
@@ -411,6 +416,29 @@
     if (response?.ok) document.getElementById('mutes').replaceChildren(...(await response.json()).map(mute));
   }
 
+  // The lists fill once, so a poll keeps the picks. A session row goes when its stop succeeds.
+  const [clipSatellite, clipPerson] = ['.clip-satellite', '.clip-person'].map((name) => document.querySelector(name));
+  listedPeople.then((listed) => clipPerson.append(...listed.map((each) => new Option(each.name, each.entity))));
+  function clipSession(session, names) {
+    const shown = document.getElementById('clip-session').content.firstElementChild.cloneNode(true);
+    shown.querySelector('.name').textContent = `${names.get(session.satellite)}: ${names.get(session.person) ?? session.person}, ${session.clips} clips`;
+    shown.querySelector('.stop').addEventListener('click', async () => {
+      if (await post('api/clips/stop', { satellite: session.satellite }, 'stop')) shown.remove();
+    });
+    return shown;
+  }
+  async function showClips() {
+    const response = await fetch('api/clips', { signal: AbortSignal.timeout(4000) }).catch(() => null);
+    if (!response?.ok) return;
+    const [clips, listed] = await Promise.all([response.json(), listedPeople]);
+    if (!clipSatellite.options.length) clipSatellite.append(...clips.satellites.map((each) => new Option(each.name, each.satellite)));
+    const names = new Map([...clips.satellites.map((each) => [each.satellite, each.name]), ...listed.map((each) => [each.entity, each.name])]);
+    document.getElementById('clip-sessions').replaceChildren(...clips.sessions.map((each) => clipSession(each, names)));
+  }
+  document.getElementById('record').addEventListener('click', async () => {
+    if (await post('api/clips', { satellite: clipSatellite.value, person: clipPerson.value }, 'record')) showClips();
+  });
+
   async function start() {
     const [found, listed] = await Promise.all([fetch('api/intents'), listedPeople]);
     if (found.ok) intents = await found.json();
@@ -588,6 +616,8 @@
   setInterval(showStatus, 5000);
   showMutes();
   setInterval(showMutes, 5000);
+  showClips();
+  setInterval(showClips, 5000);
   loadProposals();
   start();
 </script>

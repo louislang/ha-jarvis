@@ -660,6 +660,35 @@ pub struct Muted {
     pub until: Option<Timestamp>,
 }
 
+/// A satellite in the clip list of the Jarvis tab.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Satellite {
+    /// The `assist_satellite` entity.
+    pub satellite: EntityId,
+    /// The name of the satellite entity.
+    pub name: String,
+}
+
+/// A live clip session in the Jarvis tab.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ClipSession {
+    /// The `assist_satellite` entity.
+    pub satellite: EntityId,
+    /// The `person` entity of the speaker.
+    pub person: EntityId,
+    /// The number of stored clips.
+    pub clips: u64,
+}
+
+/// The satellites and the live clip sessions in the Jarvis tab.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Clips {
+    /// Each `assist_satellite` entity, in entity ID order.
+    pub satellites: Vec<Satellite>,
+    /// Each live session, in satellite order.
+    pub sessions: Vec<ClipSession>,
+}
+
 /// What Jarvis does besides requests. Each change checks the old value.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Activity {
@@ -703,4 +732,17 @@ pub trait Control: Send + Sync {
     ///
     /// A training run is active, or the satellite has no mute switch.
     async fn unmute(&self, satellite: &str) -> Result<(), Refusal>;
+
+    /// The satellites and the live clip sessions.
+    async fn clips(&self) -> Clips;
+
+    /// Starts a clip session of `satellite` and `person`.
+    ///
+    /// # Errors
+    ///
+    /// A training run is active, or the satellite or the person is not in the house.
+    async fn start_clips(&self, satellite: &str, person: EntityId) -> Result<(), Refusal>;
+
+    /// Ends the clip session of `satellite`.
+    async fn stop_clips(&self, satellite: &str);
 }
