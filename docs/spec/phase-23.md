@@ -124,7 +124,7 @@ As one sub-phase, the work with its tests changes about 1100 lines, which is mor
 **Goal:** Add the clip sessions to the Jarvis tab: a list of the satellites and the people, a Record button and the live sessions with their clip counts and a Stop button. You can then record the wake word of each person through each satellite.
 
 - **Implements:** G24, G27. **Depends on:** 23.2.
-- **Files:** modify `src/ports.rs`, `src/app/clips.rs`, `src/lib.rs`, `src/adapters/web.rs`, `src/adapters/review.html`, `src/testing/fakes.rs`, `README.md` (the clip sessions, `CLAUDE.md` workflow item 15).
+- **Files:** modify `src/ports.rs`, `src/app/clips.rs`, `src/app/conversation.rs` (a 23.2 test calls `start`, which now returns a `Result`), `src/lib.rs`, `src/adapters/web.rs`, `src/adapters/review.html`, `src/testing/fakes.rs`, `README.md` (the clip sessions, `CLAUDE.md` workflow item 15).
 
 **Model.**
 
