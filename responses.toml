@@ -163,6 +163,9 @@ responses = ["Which room?", "In which room?"]
 [pools.cancelled]
 responses = ["Okay."]
 
+[pools.clip_prompt]
+responses = ["Say the wake word."]
+
 [pools.not_in_library]
 responses = ["That is not in the Plex library.", "I could not find that on Plex."]
 

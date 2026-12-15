@@ -35,6 +35,9 @@ use crate::SpeakerConfig;
 use crate::app::background::Answers;
 use crate::app::background::Backfill;
 use crate::app::background::Habits;
+use crate::app::clips::ClipAnswer;
+use crate::app::clips::ClipDesk;
+use crate::app::clips::Prompt;
 use crate::app::mute::MuteCall;
 use crate::app::mute::MuteDesk;
 use crate::app::plugins::Plugins;
@@ -290,12 +293,14 @@ impl Guard {
     }
 }
 
-/// The desks that decide the timer and the mute requests.
+/// The desks that decide the timer and the mute requests, and the clip sessions.
 pub struct Desks {
     /// The timer table, which decides the timer requests.
     pub timers: Arc<TimerDesk>,
     /// The mute desk, which decides the mute requests.
     pub mutes: Arc<MuteDesk>,
+    /// The clip desk, which keeps the answers of the clip sessions.
+    pub clips: Arc<ClipDesk>,
 }
 
 /// Decides requests with System One and dispatches the decisions to the home, System Two, the
@@ -332,6 +337,8 @@ pub struct Conversation {
     timers: Arc<TimerDesk>,
     /// The mute desk, which decides the mute requests.
     mutes: Arc<MuteDesk>,
+    /// The clip desk, which keeps the answers of the clip sessions.
+    clips: Arc<ClipDesk>,
 }
 
 impl Conversation {
@@ -380,12 +387,14 @@ impl Conversation {
             library: Arc::default(),
             timers: desks.timers,
             mutes: desks.mutes,
+            clips: desks.clips,
         }
     }
 
-    /// The reply to the transcript `text` in `context` and its work. An answer to the open dialog
-    /// of the satellite, else of the conversation, can cancel it, fill it or ask again. A bare
-    /// "stop" on a satellite where Jarvis does nothing pauses the music there. Else the
+    /// The reply to the transcript `text` in `context` and its work. An answer in the live clip
+    /// session of the satellite goes to the clip desk before any other step. An answer to the open
+    /// dialog of the satellite, else of the conversation, can cancel it, fill it or ask again. A
+    /// bare "stop" on a satellite where Jarvis does nothing pauses the music there. Else the
     /// System One prediction of the normalized text in the area name of the satellite device, its
     /// decision and its dispatch, or the answer of a deferred job when `context` has no
     /// satellite. A question opens a dialog. A new request from a satellite counts in the habits.
@@ -399,17 +408,51 @@ impl Conversation {
     /// The prediction fails. The error text is a `failure` answer.
     pub async fn handle(&self, text: &str, context: Context) -> anyhow::Result<Handled> {
         let (area, name) = self.area(context.device_id.as_deref());
-        let mut heard = self.hear(text, &context, name.as_deref(), self.two.clock.now());
+        let heard = self.hear(text, &context, name.as_deref(), self.two.clock.now());
+        if let Some(clipped) = self.clipped(&heard).await {
+            return Ok(clipped);
+        }
+        self.request(text, &context, area, heard).await
+    }
+
+    /// The reply to the request `text` of `heard` in `context` from the area `area` and its work,
+    /// as `handle` describes for a request that is no clip answer.
+    ///
+    /// # Errors
+    ///
+    /// The prediction fails. The error text is a `failure` answer.
+    async fn request(
+        &self,
+        text: &str,
+        context: &Context,
+        area: Option<AreaId>,
+        mut heard: Heard,
+    ) -> anyhow::Result<Handled> {
         let satellite = context.satellite_id.clone();
         let key = satellite.or(context.conversation_id.clone()).map(Key);
         let open = self.take_dialog(key.clone(), &mut heard);
         heard.origin = self.origin(heard.satellite.as_deref(), heard.id);
-        let voice = self.identify_voice(&mut heard, &context).await;
+        let voice = self.identify_voice(&mut heard, context).await;
         let (handled, logged) = self.respond(text, (key, open), area, &mut heard).await?;
         if let Some(logged) = logged {
             self.finish(heard, &handled, logged, voice);
         }
         Ok(handled)
+    }
+
+    /// The reply to `heard` as an answer in the live clip session of its satellite, with its
+    /// utterance: empty text for a clip, or the `cancelled` reply. `None` without a session.
+    async fn clipped(&self, heard: &Heard) -> Option<Handled> {
+        let (satellite, text) = (heard.satellite.as_deref()?, &heard.transcript);
+        let utterance = heard.utterance.as_ref();
+        let utterance = utterance.map(|committed| committed.utterance.clone());
+        match self.clips.answer(satellite, text, utterance).await? {
+            ClipAnswer::Next => Some(Handled {
+                text: String::new(),
+                after: None,
+            }),
+            ClipAnswer::Cancelled => Some(self.cancel().0),
+        }
     }
 
     /// Ends the logged reply `handled` to `heard` with its prediction and decision: writes the
@@ -427,6 +470,34 @@ impl Conversation {
         if let Some(identified) = voice {
             self.record_speaker(id, identified);
         }
+    }
+
+    /// Asks each prompt of `prompts` on its satellite in a task of its own, until the sender
+    /// drops.
+    pub async fn run_clips(&self, mut prompts: UnboundedReceiver<Prompt>) {
+        while let Some(prompt) = prompts.recv().await {
+            tokio::spawn(self.clone().prompt(prompt));
+        }
+    }
+
+    /// Asks a `clip_prompt` text, with no use record, through the queue of the satellite of
+    /// `prompt` with its current generation while `prompt` is current. Gives the result to the
+    /// clip desk. A dropped item is a success.
+    async fn prompt(self, prompt: Prompt) {
+        let satellite = prompt.satellite.as_str();
+        let generation = self.queues.generation(satellite);
+        let text = self.selected("clip_prompt").text;
+        let speak = async {
+            if !self.clips.current(&prompt).await {
+                return Ok(());
+            }
+            self.queues.home.ask(satellite, &text).await
+        };
+        let asked = self
+            .queues
+            .queued(satellite, generation, &text, speak.boxed());
+        let result = asked.await;
+        self.clips.asked(&prompt, result).await;
     }
 
     /// Runs the timer desk on `inputs` with a task for each new ring, which a drop aborts, and
@@ -2019,6 +2090,13 @@ impl Conversation {
 
     /// The answer that `responses::select` picks from the current pool `pool`. Records its use.
     fn chosen(&self, pool: &str) -> Chosen {
+        let chosen = self.selected(pool);
+        self.backfill.record_use(chosen.pool.clone(), chosen.index);
+        chosen
+    }
+
+    /// The answer that `responses::select` picks from the current pool `pool`, with no use record.
+    fn selected(&self, pool: &str) -> Chosen {
         let (text, index) = {
             let pools = self.pools.load();
             let found = pools.get(pool).expect("valid pools have each answer pool");
@@ -2026,7 +2104,6 @@ impl Conversation {
             let index = responses::select(found, &mut rng, None);
             (found.responses[index].text.clone(), index)
         };
-        self.backfill.record_use(pool.to_owned(), index);
         let pool = pool.to_owned();
         Chosen { text, pool, index }
     }
@@ -2856,6 +2933,7 @@ mod tests {
     use crate::ports::Plugin;
     use crate::testing::fakes;
     use crate::testing::fakes::FakeClassifier;
+    use crate::testing::fakes::FakeClipStore;
     use crate::testing::fakes::FakeClock;
     use crate::testing::fakes::FakeHome;
     use crate::testing::fakes::FakeLibrary;
@@ -2976,6 +3054,7 @@ mod tests {
             ("filler".to_owned(), pool(&[("One moment.", 0)])),
             ("ask_area".to_owned(), pool(&[("Which room?", 0)])),
             ("cancelled".to_owned(), pool(&[("Okay.", 0)])),
+            ("clip_prompt".to_owned(), pool(&[("Say the wake word.", 0)])),
             (
                 "weather".to_owned(),
                 pool(&[("It is {{ response.sky }}.", 0)]),
@@ -3978,6 +4057,11 @@ mod tests {
 
     /// [`hear`] with the audio `samples` and the voiced time `voiced_ms`.
     fn hear_voiced(conversation: &Conversation, samples: Vec<i16>, voiced_ms: u64) -> Audio {
+        utter(conversation, LIGHTS, samples, voiced_ms)
+    }
+
+    /// [`hear_voiced`] with the text `text`.
+    fn utter(conversation: &Conversation, text: &str, samples: Vec<i16>, voiced_ms: u64) -> Audio {
         use crate::ports::VoiceEmbedder as _;
 
         let voice_end = Timestamp::UNIX_EPOCH - Duration::from_millis(200);
@@ -3988,7 +4072,7 @@ mod tests {
         let sound = audio.clone();
         let embedding = tokio::task::spawn_blocking(move || FakeVoiceEmbedder.embed(&sound));
         let utterances = &conversation.recorder.utterances;
-        let (text, voice_end) = (LIGHTS.to_owned(), Some(voice_end));
+        let (text, voice_end) = (text.to_owned(), Some(voice_end));
         utterances.append(text, audio.clone(), voice_end, embedding, voiced_ms);
         audio
     }
@@ -4336,6 +4420,7 @@ mod tests {
             Desks {
                 timers: base.timers,
                 mutes: base.mutes,
+                clips: base.clips,
             },
         );
         let _ = conversation.handle(LIGHTS, on_satellite()).await?;
@@ -7378,5 +7463,185 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// The prompt of the clip sessions in the pools of the tests.
+    const PROMPT: &str = "Say the wake word.";
+
+    /// The parts of a clip test.
+    struct Clipping {
+        /// The hot cache.
+        cache: watch::Sender<StateCache>,
+        /// The classifier, which gives `lights_on` with the kitchen area twice.
+        classifier: Arc<FakeClassifier>,
+        /// The log of the requests.
+        log: Arc<FakeLog>,
+        /// The store of the clips.
+        store: Arc<FakeClipStore>,
+        /// The clock of the clip desk.
+        clock: Arc<SetClock>,
+        /// The conversation, which runs its clip prompts.
+        conversation: Conversation,
+    }
+
+    /// A [`Clipping`] on `home` with the satellite in the state `value` and the clip desk clock
+    /// at the Unix epoch.
+    fn clipping(home: &Arc<FakeHome>, value: &str) -> Clipping {
+        let classifier = lights();
+        classifier.script(predicted("lights_on", 0.9, ("area", "kitchen")));
+        let (cache, _changes, mut conversation) =
+            still_with(home, value, Arc::clone(&classifier) as _, Arc::default());
+        let log = Arc::new(FakeLog::default());
+        conversation.recorder.writer = start_writer(Arc::clone(&log) as _).0;
+        let clock = Arc::new(SetClock(Mutex::new(Timestamp::UNIX_EPOCH)));
+        let (store, clips, prompts) = fakes::clip_desk(Arc::clone(&clock) as _);
+        conversation.clips = clips;
+        let running = conversation.clone();
+        tokio::spawn(async move { running.run_clips(prompts).await });
+        Clipping {
+            cache,
+            classifier,
+            log,
+            store,
+            clock,
+            conversation,
+        }
+    }
+
+    /// Starts the clip session of the satellite and `person.sam` in `clipping`.
+    async fn start_clips(clipping: &Clipping) {
+        let sam = EntityId("person.sam".to_owned());
+        clipping.conversation.clips.start(SATELLITE, sam).await;
+    }
+
+    /// Lets the queue items that wait for the margin run.
+    async fn settle() {
+        tokio::time::sleep(MARGIN * 2).await;
+    }
+
+    /// The satellite and the text of each ask of `home`, in order.
+    fn asked_on(home: &FakeHome) -> Vec<(Vec<String>, String)> {
+        let calls = home.calls();
+        let asks = calls.iter().filter_map(|call| {
+            let text = call.data.get("start_message")?.as_str()?;
+            Some((call.target.clone(), text.to_owned()))
+        });
+        asks.collect()
+    }
+
+    /// AC-23.2-1.
+    #[tokio::test(start_paused = true)]
+    async fn ac_23_2_1_the_prompt_waits_for_the_idle_satellite() {
+        let home = Arc::new(FakeHome::default());
+        let clipping = clipping(&home, "responding");
+        start_clips(&clipping).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(asks(&home), [] as [&str; 0], "a prompt came while busy");
+        set(&clipping.cache, "idle");
+        settle().await;
+        let kitchen = vec![SATELLITE.to_owned()];
+        assert_eq!(asked_on(&home), [(kitchen, PROMPT.to_owned())]);
+    }
+
+    /// The person and the audio of each clip of `store`.
+    fn kept(store: &FakeClipStore) -> Vec<(String, Audio)> {
+        let clips = store.clips.lock().expect("a lock");
+        let kept = clips
+            .iter()
+            .map(|(clip, audio)| (clip.person.0.clone(), audio.clone()));
+        kept.collect()
+    }
+
+    /// AC-23.2-2.
+    #[tokio::test(start_paused = true)]
+    async fn ac_23_2_2_an_answer_is_a_clip_and_no_request() -> anyhow::Result<()> {
+        let home = Arc::new(FakeHome::default());
+        let clipping = clipping(&home, "idle");
+        start_clips(&clipping).await;
+        settle().await;
+        let audio = utter(&clipping.conversation, "Carson", vec![4, -5, 6], 0);
+        let conversation = &clipping.conversation;
+        let handled = conversation.handle("Carson", on_satellite()).await?;
+        assert_eq!(handled.text, "");
+        settle().await;
+        assert_eq!(kept(&clipping.store), [("person.sam".to_owned(), audio)]);
+        assert_eq!(clipping.classifier.calls(), [], "a prediction");
+        assert_eq!(written(&clipping.log).await, [], "a record");
+        assert_eq!(asks(&home), [PROMPT, PROMPT]);
+        assert_eq!(home.calls().len(), 2, "a service call");
+        Ok(())
+    }
+
+    /// AC-23.2-3.
+    #[tokio::test(start_paused = true)]
+    async fn ac_23_2_3_stop_ends_the_session() -> anyhow::Result<()> {
+        let home = Arc::new(FakeHome::default());
+        let clipping = clipping(&home, "idle");
+        start_clips(&clipping).await;
+        settle().await;
+        let conversation = &clipping.conversation;
+        let handled = conversation.handle("stop", on_satellite()).await?;
+        assert_eq!(handled.text, "Okay.");
+        settle().await;
+        assert_eq!(kept(&clipping.store), []);
+        assert_eq!(asks(&home), [PROMPT]);
+        Ok(())
+    }
+
+    /// The reply of "turn on the lights" from `satellite` in `clipping`, and the `turn_on` calls of
+    /// `home` and the records after its work.
+    async fn lights_from(
+        clipping: &Clipping,
+        home: &FakeHome,
+        satellite: &str,
+    ) -> anyhow::Result<(String, usize, usize)> {
+        let context = Context {
+            satellite_id: Some(satellite.to_owned()),
+            ..Context::default()
+        };
+        let conversation = &clipping.conversation;
+        let handled = conversation.handle("turn on the lights", context).await?;
+        handled
+            .after
+            .ok_or_else(|| anyhow::anyhow!("no call"))?
+            .await?;
+        let calls = home.calls();
+        let lights = calls.iter().filter(|call| call.service == "turn_on");
+        Ok((
+            handled.text,
+            lights.count(),
+            written(&clipping.log).await.len(),
+        ))
+    }
+
+    /// AC-23.2-4.
+    #[tokio::test(start_paused = true)]
+    async fn ac_23_2_4_other_satellites_and_late_answers_are_requests() -> anyhow::Result<()> {
+        let home = Arc::new(FakeHome::default());
+        let clipping = clipping(&home, "idle");
+        start_clips(&clipping).await;
+        settle().await;
+        let (office, calls, records) = lights_from(&clipping, &home, OFFICE_SATELLITE).await?;
+        let replies = ["Lights on.", "Done."];
+        assert!(replies.contains(&office.as_str()), "{office:?}");
+        assert_eq!((calls, records), (1, 1));
+        *clipping.clock.0.lock().expect("a lock") += Duration::from_secs(16);
+        let (kitchen, calls, records) = lights_from(&clipping, &home, SATELLITE).await?;
+        assert!(replies.contains(&kitchen.as_str()), "{kitchen:?}");
+        assert_eq!((calls, records), (2, 2));
+        Ok(())
+    }
+
+    /// AC-23.2-5.
+    #[tokio::test(start_paused = true)]
+    async fn ac_23_2_5_stop_drops_the_waiting_prompt() {
+        let home = Arc::new(FakeHome::default());
+        let clipping = clipping(&home, "responding");
+        start_clips(&clipping).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        clipping.conversation.clips.stop(SATELLITE).await;
+        set(&clipping.cache, "idle");
+        settle().await;
+        assert_eq!(asks(&home), [] as [&str; 0]);
     }
 }

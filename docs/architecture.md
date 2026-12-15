@@ -75,6 +75,7 @@ flowchart LR
     crate --> crate_adapters_sqlite
     crate --> crate_adapters_supertonic
     crate --> crate_app_background
+    crate --> crate_app_clips
     crate --> crate_app_conversation
     crate --> crate_app_mute
     crate --> crate_app_plugins
@@ -178,6 +179,7 @@ flowchart LR
     crate_app_clips --> crate_ports
     crate_app_conversation --> crate
     crate_app_conversation --> crate_app_background
+    crate_app_conversation --> crate_app_clips
     crate_app_conversation --> crate_app_conversation
     crate_app_conversation --> crate_app_mute
     crate_app_conversation --> crate_app_plugins
