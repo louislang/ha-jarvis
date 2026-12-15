@@ -144,6 +144,7 @@ flowchart LR
     crate_adapters_sqlite --> crate_domain_mute
     crate_adapters_sqlite --> crate_domain_speaker
     crate_adapters_sqlite --> crate_domain_speech
+    crate_adapters_sqlite --> crate_domain_state
     crate_adapters_sqlite --> crate_domain_timers
     crate_adapters_sqlite --> crate_ports
     crate_adapters_supertonic --> crate

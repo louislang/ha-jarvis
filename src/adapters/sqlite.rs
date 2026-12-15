@@ -2,14 +2,17 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 
 use async_trait::async_trait;
 use jiff::Timestamp;
 use rusqlite::Connection;
 use rusqlite::OptionalExtension;
 use rusqlite::Params;
+use rusqlite::Row;
 use rusqlite::params;
 use rusqlite::types::FromSql;
+use rusqlite::types::FromSqlError;
 use serde::de::DeserializeOwned;
 
 use crate::LogConfig;
@@ -19,6 +22,7 @@ use crate::domain::feedback::Mark;
 use crate::domain::mute::Mute;
 use crate::domain::speaker::Source;
 use crate::domain::speech::Audio;
+use crate::domain::state::EntityId;
 use crate::domain::timers::Timers;
 use crate::ports::Change;
 use crate::ports::Clip;
@@ -67,6 +71,17 @@ const PRUNE: &str = "DELETE FROM interactions WHERE time < ?1 - ?2 * 86400000 AN
 /// The sample rate of the stored audio.
 const RATE: u32 = 16_000;
 
+/// A row of the table `clips`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredClip {
+    /// The ID of the row.
+    pub id: u64,
+    /// The clip.
+    pub clip: Clip,
+    /// The recorded samples.
+    pub audio: Audio,
+}
+
 /// The interaction log in one SQLite database file. Each interaction is a JSON record.
 pub struct SqliteLog {
     /// The open database.
@@ -113,10 +128,27 @@ impl SqliteLog {
     ///
     /// The query fails.
     pub fn last_id(&self) -> anyhow::Result<Option<u64>> {
-        let connection = self.connection.lock();
-        let connection = connection.map_err(|_| anyhow::anyhow!("a database call panicked"))?;
         let query = "SELECT MAX(id) FROM interactions";
-        Ok(connection.query_row(query, [], |row| row.get(0))?)
+        Ok(self.locked()?.query_row(query, [], |row| row.get(0))?)
+    }
+
+    /// Each stored clip, in ID order.
+    ///
+    /// # Errors
+    ///
+    /// The query fails.
+    pub fn clips(&self) -> anyhow::Result<Vec<StoredClip>> {
+        let query = "SELECT id, time, satellite, person, transcript, audio FROM clips ORDER BY id";
+        let connection = self.locked()?;
+        let mut statement = connection.prepare(query)?;
+        let rows = statement.query_map([], stored_clip)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The open database, for a call outside `run`.
+    fn locked(&self) -> anyhow::Result<MutexGuard<'_, Connection>> {
+        let connection = self.connection.lock();
+        connection.map_err(|_| anyhow::anyhow!("a database call panicked"))
     }
 
     /// The result of `work` on the database, in a blocking thread.
@@ -262,14 +294,7 @@ impl InteractionLog for SqliteLog {
 
     async fn audio(&self, id: u64) -> anyhow::Result<Option<Audio>> {
         let bytes: Option<Option<Vec<u8>>> = self.column("audio", id).await?;
-        Ok(bytes.flatten().map(|bytes| {
-            let (pairs, _) = bytes.as_chunks::<2>();
-            let samples = pairs.iter().map(|pair| i16::from_le_bytes(*pair));
-            Audio {
-                samples: samples.collect(),
-                rate: RATE,
-            }
-        }))
+        Ok(bytes.flatten().as_deref().map(samples))
     }
 
     async fn embedding(&self, id: u64) -> anyhow::Result<Option<Vec<f32>>> {
@@ -360,6 +385,34 @@ fn bytes(audio: &Audio) -> Vec<u8> {
         .collect()
 }
 
+/// The audio of the little-endian sample bytes `bytes`.
+fn samples(bytes: &[u8]) -> Audio {
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let samples = pairs.iter().map(|pair| i16::from_le_bytes(*pair));
+    Audio {
+        samples: samples.collect(),
+        rate: RATE,
+    }
+}
+
+/// The clip of `row`, a row of `SELECT id, time, satellite, person, transcript, audio FROM clips`.
+fn stored_clip(row: &Row<'_>) -> rusqlite::Result<StoredClip> {
+    let millisecond: i64 = row.get(1)?;
+    let time = Timestamp::from_millisecond(millisecond)
+        .map_err(|error| FromSqlError::Other(error.into()))?;
+    let audio: Vec<u8> = row.get(5)?;
+    Ok(StoredClip {
+        id: row.get(0)?,
+        clip: Clip {
+            time,
+            satellite: EntityId(row.get(2)?),
+            person: EntityId(row.get(3)?),
+            transcript: row.get(4)?,
+        },
+        audio: samples(&audio),
+    })
+}
+
 #[async_trait]
 impl ClipStore for SqliteLog {
     async fn add(&self, clip: Clip, audio: Audio) -> anyhow::Result<()> {
@@ -391,7 +444,6 @@ mod tests {
     use crate::domain::feedback::Spoken;
     use crate::domain::feedback::Tagged;
     use crate::domain::feedback::Value;
-    use crate::domain::state::EntityId;
     use crate::domain::state::ServiceCall;
     use crate::domain::timers::Timer;
 
@@ -990,6 +1042,35 @@ mod tests {
             r#"[2,172800000,"assist_satellite.carson_kitchen","person.alex","Carlson","0700"]"#,
         ];
         assert_eq!(rows, expected);
+        Ok(())
+    }
+
+    /// AC-23.4-1.
+    #[tokio::test]
+    async fn ac_23_4_1_clips_gives_the_rows_in_id_order() -> anyhow::Result<()> {
+        let (log, _folder) = log();
+        let row = |id, person: &str, samples| StoredClip {
+            id,
+            clip: Clip {
+                time: day(1),
+                satellite: EntityId("assist_satellite.carson_kitchen".to_owned()),
+                person: EntityId(format!("person.{person}")),
+                transcript: "Carson".to_owned(),
+            },
+            audio: Audio {
+                samples,
+                rate: RATE,
+            },
+        };
+        let stored = [
+            row(1, "sam", vec![0, i16::MIN]),
+            row(2, "sam", vec![1]),
+            row(3, "alex", vec![-1, i16::MAX]),
+        ];
+        for row in &stored {
+            log.add(row.clip.clone(), row.audio.clone()).await?;
+        }
+        assert_eq!(log.clips()?, stored);
         Ok(())
     }
 }
