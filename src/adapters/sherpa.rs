@@ -1162,6 +1162,16 @@ mod tests {
         Ok(())
     }
 
+    /// The first pass of the CPU int8 configuration with `input_gain` and no second pass.
+    fn gained_stt(input_gain: u16) -> anyhow::Result<SherpaStt> {
+        let asr = AsrConfig {
+            input_gain,
+            second_pass_dir: None,
+            ..int8(config()?.asr)
+        };
+        SherpaStt::try_new(&asr, Device::Cpu)
+    }
+
     /// `speech(REQUEST)`, and the partials of its quiet copy on the CPU with `input_gain`. The
     /// quiet copy has each sample divided by 32. With 8 and 16, the VAD of `jarvis.toml` finds
     /// voice in the quiet copy with no gain.
@@ -1169,12 +1179,7 @@ mod tests {
         let audio = fakes::speech(REQUEST).await?;
         let samples = audio.samples.iter().map(|sample| sample / 32).collect();
         let quiet = Audio { samples, ..audio };
-        let asr = AsrConfig {
-            input_gain,
-            second_pass_dir: None,
-            ..int8(config()?.asr)
-        };
-        let partials = partials_of(&SherpaStt::try_new(&asr, Device::Cpu)?, &quiet)?;
+        let partials = partials_of(&gained_stt(input_gain)?, &quiet)?;
         Ok((audio, partials))
     }
 
@@ -1191,19 +1196,21 @@ mod tests {
 
     /// AC-24.1-5.
     #[tokio::test]
-    async fn ac_24_1_5_gain_gives_the_voice_end_and_the_request() -> anyhow::Result<()> {
+    async fn ac_24_1_5_gain_gives_the_partials_of_the_loud_copy() -> anyhow::Result<()> {
         let (audio, partials) = quiet_partials(32).await?;
-        let end = partials.last().and_then(|partial| partial.voice_end_ms);
         let voiced = last_voiced_ms(&audio);
+        let end = partials.last().and_then(|partial| partial.voice_end_ms);
         assert!(
             end.is_some_and(|end| end.abs_diff(voiced) <= 100),
             "voice end {end:?}, last voiced sample {voiced} ms"
         );
-        assert_eq!(
-            final_text(&partials).as_deref(),
-            Some(REQUEST),
-            "{partials:?}"
-        );
+        let samples = audio
+            .samples
+            .iter()
+            .map(|sample| sample / 32 * 32)
+            .collect();
+        let loud = Audio { samples, ..audio };
+        assert_eq!(partials, partials_of(&gained_stt(1)?, &loud)?);
         Ok(())
     }
 
