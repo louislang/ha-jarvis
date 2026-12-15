@@ -171,6 +171,7 @@ pub mod ports;
 /// Use cases.
 pub mod app {
     pub mod background;
+    pub mod clips;
     pub mod conversation;
     pub mod mute;
     pub mod plugins;
