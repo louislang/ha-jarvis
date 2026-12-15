@@ -70,6 +70,7 @@ use crate::adapters::sherpa::SherpaEmbedder;
 use crate::adapters::sherpa::SherpaStt;
 use crate::adapters::sherpa::SherpaVoices;
 use crate::adapters::sqlite::SqliteLog;
+use crate::adapters::sqlite::StoredClip;
 use crate::adapters::supertonic::SupertonicTts;
 use crate::app::background::Activation;
 use crate::app::background::Backfill;
@@ -1511,6 +1512,13 @@ enum Command {
         #[arg(long)]
         house: Option<PathBuf>,
     },
+    /// Writes each stored clip of the wake word as a WAV file for the trainer.
+    Clips {
+        /// The configuration file.
+        config: PathBuf,
+        /// The folder of the WAV files.
+        out: PathBuf,
+    },
     /// Runs Jarvis: the HA connection, the sync and the Wyoming server.
     Serve {
         /// The configuration file.
@@ -1528,6 +1536,9 @@ impl Command {
         match self {
             Self::Dataset { config, out, house } => {
                 dataset(&config, &out, house.as_deref()).map(|()| Ended::Stop)
+            }
+            Self::Clips { config, out } => {
+                clips(&config, &out, &mut io::stdout()).map(|()| Ended::Stop)
             }
             Self::Serve { config } => trial(&config, serve(&config)),
         }
@@ -1553,6 +1564,42 @@ fn dataset(config: &Path, out: &Path, house: Option<&Path>) -> anyhow::Result<()
     let set = seed_examples(config, house)?;
     fs::write(out, serde_json::to_string_pretty(&set)?)
         .with_context(|| format!("cannot write {}", out.display()))
+}
+
+/// Writes each clip of the log database of the configuration file `config` as
+/// `<object ID of the person>-<id>.wav` in the folder `out`, which it makes when it does not
+/// exist. Writes the file name and the transcript of each clip as one line to `output`.
+///
+/// # Errors
+///
+/// A file cannot be read or written, the database cannot open, or a person has no object ID.
+fn clips(config: &Path, out: &Path, output: &mut impl io::Write) -> anyhow::Result<()> {
+    let log = SqliteLog::open_read_only(&Config::load(config)?.log)?;
+    fs::create_dir_all(out).with_context(|| format!("cannot make {}", out.display()))?;
+    let stored = log.clips()?;
+    for row in stored {
+        let name = write_clip(out, &row)?;
+        writeln!(output, "{name} {}", row.clip.transcript)?;
+    }
+    Ok(())
+}
+
+/// Writes the clip `row` as `<object ID of the person>-<id>.wav` in the folder `out` and returns
+/// the file name.
+///
+/// # Errors
+///
+/// The person has no object ID, or the file cannot be written.
+fn write_clip(out: &Path, row: &StoredClip) -> anyhow::Result<String> {
+    let id = &row.clip.person.0;
+    let (_, person) = id
+        .split_once('.')
+        .with_context(|| format!("{id} has no object ID"))?;
+    let name = format!("{person}-{}.wav", row.id);
+    let path = out.join(&name);
+    fs::write(&path, adapters::web::wav(&row.audio)?)
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(name)
 }
 
 /// The seed training set of the configuration file `config`, without the held-out examples.
@@ -2890,6 +2937,8 @@ mod tests {
     use crate::domain::speech::Utterance;
     use crate::domain::state_cache::StateCache;
     use crate::domain::training;
+    use crate::ports::Clip;
+    use crate::ports::ClipStore;
     use crate::ports::ModelLoader;
     use crate::ports::Partial;
     use crate::ports::TextToSpeech;
@@ -3698,6 +3747,109 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    /// The configuration file in `folder` whose log database has two clips of `person.sam` and
+    /// then one of `person.alex`, and the samples and the transcripts of the three clips.
+    async fn stocked(folder: &Path) -> anyhow::Result<(PathBuf, [Vec<i16>; 3], [&str; 3])> {
+        let config = config_in(folder, &with_stores_in(folder))?;
+        let log = SqliteLog::open(&Config::load(&config)?.log)?;
+        let samples = [vec![0, i16::MIN], vec![1], vec![-1, i16::MAX]];
+        let transcripts = ["Carson", "Carlson", "Carson"];
+        let people = ["sam", "sam", "alex"];
+        for (index, person) in people.iter().enumerate() {
+            let clip = Clip {
+                time: Timestamp::UNIX_EPOCH,
+                satellite: EntityId("assist_satellite.carson_office".to_owned()),
+                person: EntityId(format!("person.{person}")),
+                transcript: transcripts[index].to_owned(),
+            };
+            let audio = Audio {
+                samples: samples[index].clone(),
+                rate: 16_000,
+            };
+            log.add(clip, audio).await?;
+        }
+        Ok((config, samples, transcripts))
+    }
+
+    /// The samples of the WAV file at `path`, which must be 16 kHz, mono and 16-bit PCM.
+    fn wav_samples(path: &Path) -> anyhow::Result<Vec<i16>> {
+        let mut reader = hound::WavReader::open(path)?;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        assert_eq!(reader.spec(), spec, "{}", path.display());
+        Ok(reader.samples().collect::<Result<_, _>>()?)
+    }
+
+    /// AC-23.4-2.
+    #[tokio::test]
+    async fn ac_23_4_2_clips_writes_one_wav_file_for_each_clip() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let (config, samples, transcripts) = stocked(folder.path()).await?;
+        let out = folder.path().join("clips");
+        let mut output = Vec::new();
+        clips(&config, &out, &mut output)?;
+        let names = ["sam-1.wav", "sam-2.wav", "alex-3.wav"];
+        for (name, expected) in names.iter().zip(&samples) {
+            assert_eq!(&wav_samples(&out.join(name))?, expected, "{name}");
+        }
+        assert_eq!(fs::read_dir(&out)?.count(), 3);
+        let lines: Vec<String> = names
+            .iter()
+            .zip(transcripts)
+            .map(|(name, transcript)| format!("{name} {transcript}"))
+            .collect();
+        assert_eq!(
+            String::from_utf8(output)?.lines().collect::<Vec<_>>(),
+            lines
+        );
+        Ok(())
+    }
+
+    /// Runs `export` and checks that the log database of the configuration file `config` has the
+    /// same bytes after it.
+    fn unchanged<T>(
+        config: &Path,
+        export: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let database = Config::load(config)?.log.database;
+        let bytes = fs::read(&database)?;
+        let result = export()?;
+        assert!(
+            fs::read(&database)? == bytes,
+            "the export changed the database file"
+        );
+        Ok(result)
+    }
+
+    /// Runs `jarvis clips` on an empty log database in `folder` and checks that it writes no file.
+    fn exports_nothing(folder: &Path) -> anyhow::Result<()> {
+        let config = config_in(folder, &with_stores_in(folder))?;
+        SqliteLog::open(&Config::load(&config)?.log)?;
+        let out = folder.join("empty");
+        let line = ["jarvis", "clips"].map(OsStr::new);
+        let line = line
+            .into_iter()
+            .chain([config.as_os_str(), out.as_os_str()]);
+        unchanged(&config, || Command::try_parse_from(line)?.run())?;
+        assert_eq!(fs::read_dir(&out)?.count(), 0);
+        Ok(())
+    }
+
+    /// AC-23.4-3.
+    #[tokio::test]
+    async fn ac_23_4_3_clips_does_not_change_the_database() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        exports_nothing(folder.path())?;
+        let (config, _, _) = stocked(folder.path()).await?;
+        let full = folder.path().join("full");
+        unchanged(&config, || clips(&config, &full, &mut Vec::new()))?;
+        unchanged(&config, || clips(&config, &full, &mut Vec::new()))
     }
 
     /// One response for each intent of `catalog` and each answer pool.

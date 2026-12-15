@@ -228,7 +228,7 @@ fn failed(error: &anyhow::Error) -> StatusCode {
 /// # Errors
 ///
 /// The encoder fails.
-fn wav(audio: &Audio) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn wav(audio: &Audio) -> anyhow::Result<Vec<u8>> {
     let spec = WavSpec {
         channels: 1,
         sample_rate: audio.rate,
