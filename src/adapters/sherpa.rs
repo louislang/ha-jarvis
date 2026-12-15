@@ -34,6 +34,7 @@ use tempfile::NamedTempFile;
 use crate::AsrConfig;
 use crate::Device;
 use crate::SpeakerConfig;
+use crate::domain::speech;
 use crate::domain::speech::Audio;
 use crate::domain::state::EntityId;
 use crate::ports::Partial;
@@ -70,6 +71,8 @@ pub struct SherpaStt {
     min_silence: u64,
     /// The length of a second-pass input longer than `SHORT_UTTERANCE_MS`.
     max_utterance_ms: u64,
+    /// The factor of each input sample before the VAD and both passes.
+    input_gain: u16,
     /// True when the second pass decodes with hotwords.
     hotwords: bool,
     /// The `hotword_text` of the last `set_hotwords`.
@@ -89,6 +92,7 @@ impl SherpaStt {
             vad: vad(config),
             min_silence: config.vad_min_silence_ms * u64::from(RATE) / 1000,
             max_utterance_ms: config.max_utterance_ms,
+            input_gain: config.input_gain,
             hotwords: config.hotwords,
             hotword_text: ArcSwap::default(),
         })
@@ -264,8 +268,9 @@ fn pop_segment(vad: &VoiceActivityDetector) -> Option<(u64, u64)> {
     Some((segment.start().unsigned_abs() + length, length))
 }
 
-/// The voice end in samples that a stream of `config` gives for the 16 kHz `samples`, or `None`
-/// when the VAD finds no speech. The latency tests measure from it (sub-phase 9.2).
+/// The voice end in samples that a stream of `config`, with its input gain, gives for the 16 kHz
+/// `samples`, or `None` when the VAD finds no speech. The latency tests measure from it
+/// (sub-phase 9.2).
 ///
 /// # Errors
 ///
@@ -275,7 +280,7 @@ pub(crate) fn voice_end(config: &AsrConfig, samples: &[i16]) -> anyhow::Result<O
     let vad = detector(&vad(config))?;
     let mut end = None;
     // A stream gives the VAD at most one frame in each call.
-    for window in wave(samples).chunks(usize::from(WINDOW)) {
+    for window in wave(samples, config.input_gain).chunks(usize::from(WINDOW)) {
         vad.accept_waveform(window);
         while let Some((segment_end, _)) = pop_segment(&vad) {
             end = Some(segment_end);
@@ -292,6 +297,7 @@ impl SpeechToText for SherpaStt {
             recognizer: Arc::clone(&self.recognizer),
             vad,
             min_silence: self.min_silence,
+            input_gain: self.input_gain,
             fed: 0,
             decided: 0,
             voice_end: None,
@@ -309,7 +315,7 @@ impl SpeechToText for SherpaStt {
         } else {
             recognizer.create_stream()
         };
-        let wave = padded(samples, self.max_utterance_ms)?;
+        let wave = padded(samples, self.input_gain, self.max_utterance_ms)?;
         stream.accept_waveform(i32::from(RATE), &wave);
         recognizer.decode(&stream);
         let result = stream
@@ -354,7 +360,8 @@ impl VoiceEmbedder for SherpaEmbedder {
             .extractor
             .create_stream()
             .context("no speaker stream")?;
-        stream.accept_waveform(i32::try_from(audio.rate)?, &wave(&audio.samples));
+        // The voice profiles hold embeddings of the samples from HA, with no gain (decision 42).
+        stream.accept_waveform(i32::try_from(audio.rate)?, &wave(&audio.samples, 1));
         stream.input_finished();
         anyhow::ensure!(self.extractor.is_ready(&stream), "the audio is too short");
         self.extractor
@@ -558,6 +565,8 @@ struct SherpaStream {
     vad: VoiceActivityDetector,
     /// The silence that ends a VAD speech segment.
     min_silence: u64,
+    /// The factor of each sample before the VAD and the recognizer.
+    input_gain: u16,
     /// The number of samples so far.
     fed: u64,
     /// The end of the audio that the VAD has decided: all accepted audio out of a speech segment.
@@ -605,7 +614,7 @@ impl SherpaStream {
 
 impl SttStream for SherpaStream {
     fn accept(&mut self, samples: &[i16]) {
-        let wave = wave(samples);
+        let wave = wave(samples, self.input_gain);
         self.decode(&wave);
         // The VAD gives one decision for all frames of one call.
         let mut ended = false;
@@ -644,22 +653,22 @@ impl SttStream for SherpaStream {
     }
 }
 
-/// The samples in [-1, 1] of the 16-bit `samples`.
-fn wave(samples: &[i16]) -> Vec<f32> {
+/// The samples in [-1, 1] of the 16-bit `samples`, each first multiplied by `gain`.
+fn wave(samples: &[i16], gain: u16) -> Vec<f32> {
     samples
         .iter()
-        .map(|&sample| f32::from(sample) / f32::from(i16::MAX))
+        .map(|&sample| f32::from(speech::amplify(sample, gain)) / f32::from(i16::MAX))
         .collect()
 }
 
-/// The wave of `samples` with zeros up to `SHORT_UTTERANCE_MS`, or up to `max_utterance_ms` for
-/// longer samples. ONNX Runtime builds new cuDNN plans for each new input length of the fp16
-/// encoder, which adds about 190 ms to a decode.
+/// The wave of `samples` with `gain` and zeros up to `SHORT_UTTERANCE_MS`, or up to
+/// `max_utterance_ms` for longer samples. ONNX Runtime builds new cuDNN plans for each new input
+/// length of the fp16 encoder, which adds about 190 ms to a decode.
 ///
 /// # Errors
 ///
 /// A length does not fit in `usize`.
-fn padded(samples: &[i16], max_utterance_ms: u64) -> anyhow::Result<Vec<f32>> {
+fn padded(samples: &[i16], gain: u16, max_utterance_ms: u64) -> anyhow::Result<Vec<f32>> {
     let length = |ms: u64| usize::try_from(ms * u64::from(RATE) / 1000);
     let short = length(SHORT_UTTERANCE_MS)?;
     let target = if samples.len() <= short {
@@ -667,7 +676,7 @@ fn padded(samples: &[i16], max_utterance_ms: u64) -> anyhow::Result<Vec<f32>> {
     } else {
         length(max_utterance_ms)?
     };
-    let mut wave = wave(samples);
+    let mut wave = wave(samples, gain);
     wave.resize(wave.len().max(target), 0.0);
     Ok(wave)
 }
@@ -711,7 +720,6 @@ mod tests {
     use super::*;
     use crate::Config;
     use crate::domain::intent;
-    use crate::domain::speech;
     use crate::testing::fakes;
     use crate::testing::fakes::FakeStore;
 
@@ -721,9 +729,12 @@ mod tests {
     /// The 20 ms chunks of 16 kHz audio.
     const CHUNK: usize = 320;
 
-    /// The configuration of `jarvis.toml`.
+    /// The configuration of `jarvis.toml` with an input gain of 1, so the tests keep the audio of
+    /// `speech(text)`.
     fn config() -> anyhow::Result<Config> {
-        Config::parse(include_str!("../../jarvis.toml"))
+        let mut config = Config::parse(include_str!("../../jarvis.toml"))?;
+        config.asr.input_gain = 1;
+        Ok(config)
     }
 
     /// The `SherpaStt` of `jarvis.toml` on `device`. The CPU loads the int8 files without the second
@@ -1151,6 +1162,58 @@ mod tests {
         Ok(())
     }
 
+    /// The first pass of the CPU int8 configuration with `input_gain` and no second pass.
+    fn gained_stt(input_gain: u16) -> anyhow::Result<SherpaStt> {
+        let asr = AsrConfig {
+            input_gain,
+            second_pass_dir: None,
+            ..int8(config()?.asr)
+        };
+        SherpaStt::try_new(&asr, Device::Cpu)
+    }
+
+    /// `speech(REQUEST)`, and the partials of its quiet copy on the CPU with `input_gain`. The
+    /// quiet copy has each sample divided by 32. With 8 and 16, the VAD of `jarvis.toml` finds
+    /// voice in the quiet copy with no gain.
+    async fn quiet_partials(input_gain: u16) -> anyhow::Result<(Audio, Vec<Partial>)> {
+        let audio = fakes::speech(REQUEST).await?;
+        let samples = audio.samples.iter().map(|sample| sample / 32).collect();
+        let quiet = Audio { samples, ..audio };
+        let partials = partials_of(&gained_stt(input_gain)?, &quiet)?;
+        Ok((audio, partials))
+    }
+
+    /// AC-24.1-4.
+    #[tokio::test]
+    async fn ac_24_1_4_quiet_speech_without_gain_has_no_voice_end() -> anyhow::Result<()> {
+        let (_, partials) = quiet_partials(1).await?;
+        let voiced = partials
+            .iter()
+            .find(|partial| partial.voice_end_ms.is_some());
+        assert_eq!(voiced, None);
+        Ok(())
+    }
+
+    /// AC-24.1-5.
+    #[tokio::test]
+    async fn ac_24_1_5_gain_gives_the_partials_of_the_loud_copy() -> anyhow::Result<()> {
+        let (audio, partials) = quiet_partials(32).await?;
+        let voiced = last_voiced_ms(&audio);
+        let end = partials.last().and_then(|partial| partial.voice_end_ms);
+        assert!(
+            end.is_some_and(|end| end.abs_diff(voiced) <= 100),
+            "voice end {end:?}, last voiced sample {voiced} ms"
+        );
+        let samples = audio
+            .samples
+            .iter()
+            .map(|sample| sample / 32 * 32)
+            .collect();
+        let loud = Audio { samples, ..audio };
+        assert_eq!(partials, partials_of(&gained_stt(1)?, &loud)?);
+        Ok(())
+    }
+
     /// The samples of `speech("add dentist to my calendar for monday")` with zeros or a cut to
     /// `tenths` tenths of a second.
     async fn dentist(tenths: usize) -> anyhow::Result<Vec<i16>> {
@@ -1228,10 +1291,10 @@ mod tests {
         for (samples, ms) in [(short, 4000), (long, max_utterance_ms)] {
             let length = usize::try_from(ms)? * usize::from(RATE) / 1000;
             assert!(samples.len() < length, "{} samples", samples.len());
-            let input = padded(&samples, max_utterance_ms)?;
+            let input = padded(&samples, 1, max_utterance_ms)?;
             assert_eq!(input.len(), length, "{} samples", samples.len());
             let (speech, zeros) = input.split_at(samples.len());
-            assert_eq!(speech, wave(&samples));
+            assert_eq!(speech, wave(&samples, 1));
             assert!(zeros.iter().all(|&zero| zero == 0.0), "{zeros:?}");
         }
         Ok(())

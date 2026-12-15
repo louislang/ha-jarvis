@@ -1,5 +1,5 @@
-//! Audio type, audio chunks, audio duration, commit policy, sentence split, audio correlation and
-//! hotword list.
+//! Audio type, audio chunks, audio duration, commit policy, sentence split, audio correlation,
+//! hotword list and input gain.
 
 use std::time::Duration;
 
@@ -99,6 +99,31 @@ pub fn should_commit(
         None => false,
     };
     spoken || audio_ms >= policy.max_utterance_ms
+}
+
+/// `sample` times `gain`, saturated at the `i16` limits.
+#[verus_spec(amplified =>
+    ensures
+        i16::MIN <= (sample as int) * (gain as int) <= i16::MAX ==> amplified as int == (sample as int) * (gain as int),
+        (sample as int) * (gain as int) > i16::MAX ==> amplified == i16::MAX,
+        (sample as int) * (gain as int) < i16::MIN ==> amplified == i16::MIN,
+        gain == 1 ==> amplified == sample,
+)]
+#[must_use]
+pub fn amplify(sample: i16, gain: u16) -> i16 {
+    proof! {
+        assert(-32768 * 65535 <= (sample as int) * (gain as int) <= 32767 * 65535) by (nonlinear_arith)
+            requires
+                -32768 <= sample <= 32767,
+                0 <= gain <= 65535,
+        ;
+    }
+    let product = i32::from(sample) * i32::from(gain);
+    match i16::try_from(product) {
+        Ok(amplified) => amplified,
+        Err(_) if product > 0 => i16::MAX,
+        Err(_) => i16::MIN,
+    }
 }
 
 /// The complete sentences of `buffer` followed by `chunk`, and the rest. A sentence is the text up
@@ -1196,5 +1221,28 @@ mod tests {
             None,
             "no config entry"
         );
+    }
+
+    /// AC-24.1-1.
+    #[test]
+    fn ac_24_1_1_amplify_multiplies_and_saturates() {
+        let cases = [
+            (1000, 4, 4000),
+            (-1000, 4, -4000),
+            (10_000, 4, i16::MAX),
+            (-10_000, 4, i16::MIN),
+            (i16::MIN, 2, i16::MIN),
+        ];
+        for (sample, gain, expected) in cases {
+            assert_eq!(amplify(sample, gain), expected, "{sample} times {gain}");
+        }
+    }
+
+    /// AC-24.1-2.
+    #[test]
+    fn ac_24_1_2_gain_1_keeps_the_sample() {
+        for sample in [i16::MIN, -1, 0, 1, i16::MAX] {
+            assert_eq!(amplify(sample, 1), sample);
+        }
     }
 }

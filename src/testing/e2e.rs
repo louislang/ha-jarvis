@@ -105,13 +105,18 @@ pub(crate) struct Pipeline {
 }
 
 impl Pipeline {
-    /// Starts the app of `device` and its server on a local port.
+    /// Starts the app of `device` with an input gain of 1 and its server on a local port.
     ///
     /// # Errors
     ///
     /// A file or a model cannot load, or the server cannot bind.
     pub(crate) async fn start(device: Device) -> anyhow::Result<Self> {
         Self::start_with(device, None, None).await
+    }
+
+    /// [`Pipeline::start`] with `input_gain`. Fails as [`Pipeline::start`] does.
+    pub(crate) async fn start_with_gain(device: Device, input_gain: u16) -> anyhow::Result<Self> {
+        Self::launch(device, input_gain, None, None).await
     }
 
     /// [`Pipeline::start`] with the learned intents and the swapped-in classifier of `trained`,
@@ -122,8 +127,18 @@ impl Pipeline {
         trained: Option<(Learned, Arc<dyn Classifier>)>,
         answer: Option<(&str, Answer)>,
     ) -> anyhow::Result<Self> {
+        Self::launch(device, 1, trained, answer).await
+    }
+
+    /// [`Pipeline::start_with`] with `input_gain`. Fails as [`Pipeline::start`] does.
+    async fn launch(
+        device: Device,
+        input_gain: u16,
+        trained: Option<(Learned, Arc<dyn Classifier>)>,
+        answer: Option<(&str, Answer)>,
+    ) -> anyhow::Result<Self> {
         let folder = tempfile::tempdir()?;
-        let config = config(device, folder.path())?;
+        let config = config(device, folder.path(), input_gain)?;
         let home = Arc::new(FakeHome::default());
         home.send(Event::Reconnected);
         let reasoner = Arc::new(FakeReasoner::default());
@@ -359,13 +374,13 @@ async fn stream_audio(
 }
 
 /// The configuration of `device` (`01-architecture.md` section 9) with the data files in
-/// `folder`: `jarvis.toml` on CUDA, the configuration of a CPU machine on the
+/// `folder` and `input_gain`: `jarvis.toml` on CUDA, the configuration of a CPU machine on the
 /// CPU.
 ///
 /// # Errors
 ///
 /// `jarvis.toml` is not valid.
-fn config(device: Device, folder: &Path) -> anyhow::Result<Config> {
+fn config(device: Device, folder: &Path, input_gain: u16) -> anyhow::Result<Config> {
     let mut config = Config::parse(include_str!("../../jarvis.toml"))?;
     config.pools = folder.join("pools.json");
     config.habits.file = folder.join("habits.json");
@@ -373,6 +388,7 @@ fn config(device: Device, folder: &Path) -> anyhow::Result<Config> {
     config.train.state = folder.join("training.json");
     config.train.generated = folder.join("generated.json");
     config.learn.file = folder.join("learned.toml");
+    config.asr.input_gain = input_gain;
     if device == Device::Cuda {
         return Ok(config);
     }
@@ -602,6 +618,43 @@ mod tests {
         let turn_on =
             |call: &ServiceCall| call.domain == "homeassistant" && call.service == "turn_on";
         assert!(calls.iter().any(turn_on), "calls: {calls:?}");
+        Ok(())
+    }
+
+    /// The kept utterance of the transcript of `quiet` in `pipeline`.
+    ///
+    /// # Errors
+    ///
+    /// The run fails, or no utterance has the transcript.
+    async fn kept_samples(pipeline: &Pipeline, quiet: &[i16]) -> anyhow::Result<Vec<i16>> {
+        let (transcript, _, _) = pipeline.transcribe(quiet).await?;
+        let committed = pipeline.utterances.correlate(&transcript);
+        Ok(committed
+            .context("no committed utterance")?
+            .utterance
+            .audio
+            .samples)
+    }
+
+    /// AC-24.1-6.
+    #[tokio::test]
+    async fn ac_24_1_6_gain_commits_quiet_speech_early_with_the_sent_samples() -> anyhow::Result<()>
+    {
+        let speech = fakes::speech("turn on the office lights").await?.samples;
+        // With 8 and 16, the VAD of `jarvis.toml` finds voice in the quiet copy with no gain.
+        let quiet: Vec<i16> = speech.iter().map(|sample| sample / 32).collect();
+        let pipeline = Pipeline::start_with_gain(Device::Cpu, 32).await?;
+        let kept = kept_samples(&pipeline, &quiet).await?;
+        let end = sherpa::voice_end(&pipeline.asr, &quiet)?.context("no voice end")?;
+        let limit = end + pipeline.asr.endpoint_ms * 16;
+        assert!(
+            kept.len() < usize::try_from(limit)?,
+            "{} kept samples, limit {limit}",
+            kept.len()
+        );
+        let sent = quiet.iter().copied().chain(std::iter::repeat(0));
+        let differ = kept.iter().zip(sent).position(|(&kept, sent)| kept != sent);
+        assert_eq!(differ, None, "a kept sample differs from the sent sample");
         Ok(())
     }
 

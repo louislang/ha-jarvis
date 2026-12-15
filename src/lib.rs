@@ -394,9 +394,10 @@ impl Config {
     }
 
     /// The name and the value of each count and limit.
-    fn counts(&self) -> [(&'static str, u64); 13] {
+    fn counts(&self) -> [(&'static str, u64); 14] {
         let (openai, backfill, train) = (&self.openai, &self.backfill, &self.train);
         [
+            ("asr.input_gain", u64::from(self.asr.input_gain)),
             ("tts.num_steps", u64::from(self.tts.num_steps)),
             (
                 "openai.max_output_tokens",
@@ -542,6 +543,14 @@ pub struct AsrConfig {
     pub hotwords: bool,
     /// The score that each token of a matched hotword adds.
     pub hotwords_score: f32,
+    /// The factor of each input sample before the VAD and both passes.
+    #[serde(default = "default_input_gain")]
+    pub input_gain: u16,
+}
+
+/// The `asr.input_gain` of a configuration without it: no gain.
+fn default_input_gain() -> u16 {
+    1
 }
 
 /// The `[tts]` section.
@@ -2891,6 +2900,7 @@ mod tests {
             max_utterance_ms: 8000,
             hotwords: true,
             hotwords_score: 1.5,
+            input_gain: 4,
         }
     }
 
@@ -3421,6 +3431,24 @@ mod tests {
             error.contains("asr.hotwords_score") && error.contains("more than 0"),
             "error has no field or range: {error}"
         );
+    }
+
+    /// AC-24.1-3.
+    #[test]
+    fn ac_24_1_3_input_gain_is_4_1_without_the_key_and_more_than_0() -> anyhow::Result<()> {
+        assert_eq!(Config::parse(VALID)?.asr.input_gain, 4);
+        let line = VALID
+            .lines()
+            .find(|line| line.starts_with("input_gain"))
+            .context("jarvis.toml has no input_gain")?;
+        let without = VALID.replace(line, "");
+        assert_eq!(Config::parse(&without)?.asr.input_gain, 1);
+        let error = parse_error(&VALID.replace(line, "input_gain = 0"));
+        assert!(
+            error.contains("asr.input_gain") && error.contains("more than 0"),
+            "error has no field or range: {error}"
+        );
+        Ok(())
     }
 
     /// AC-9.1b-3.
