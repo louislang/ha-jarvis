@@ -113,7 +113,7 @@ As one sub-phase, the work with its tests changes about 1100 lines, which is mor
 **Proofs.**
 
 - P-23.2-1, P-23.2-5. Requires: `AnnounceWhenIdle` (P-4.7-2). Argument: the ask is an item of the announce queue of the satellite, which waits for `idle` (P-4.9c-1). The item checks `current` before the call, and `stop` removes the session (P-23.1b-4).
-- P-23.2-2, P-23.2-3. Argument: `handle` gives the request to `answer` after `hear` and before the dialog, the identification and `route`. Both `Some` arms return there. `answer` sends the next prompt only for `Next` (P-23.1-1, P-23.1-3).
+- P-23.2-2, P-23.2-3. Argument: `handle` gives the request to `answer` after `hear` and before the dialog, the identification and `route`. Both `Some` arms return there. `answer` sends the next prompt only for `Next` (P-23.1b-1, P-23.1b-3).
 - P-23.2-4. Argument: `answer` gives `None` for a satellite without a session and for a session that is not live (P-23.1b-2), and `None` keeps the steps of `handle`.
 - P-23.2-6 (AC-23.2-6). Ensures: when `validate_pools` returns `Ok`, the pool `clip_prompt` exists. Argument: `validate_pools` requires it before `check_pools`, and returns the first failure (P-4.2-3).
 
