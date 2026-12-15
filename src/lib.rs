@@ -1574,7 +1574,7 @@ fn dataset(config: &Path, out: &Path, house: Option<&Path>) -> anyhow::Result<()
 ///
 /// A file cannot be read or written, the database cannot open, or a person has no object ID.
 fn clips(config: &Path, out: &Path, output: &mut impl io::Write) -> anyhow::Result<()> {
-    let log = SqliteLog::open(&Config::load(config)?.log)?;
+    let log = SqliteLog::open_read_only(&Config::load(config)?.log)?;
     fs::create_dir_all(out).with_context(|| format!("cannot make {}", out.display()))?;
     let stored = log.clips()?;
     for row in stored {
@@ -3811,31 +3811,45 @@ mod tests {
         Ok(())
     }
 
-    /// The clips of the log database of the configuration file `config`.
-    fn clip_rows(config: &Path) -> anyhow::Result<Vec<StoredClip>> {
-        SqliteLog::open(&Config::load(config)?.log)?.clips()
+    /// Runs `export` and checks that the log database of the configuration file `config` has the
+    /// same bytes after it.
+    fn unchanged<T>(
+        config: &Path,
+        export: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let database = Config::load(config)?.log.database;
+        let bytes = fs::read(&database)?;
+        let result = export()?;
+        assert!(
+            fs::read(&database)? == bytes,
+            "the export changed the database file"
+        );
+        Ok(result)
+    }
+
+    /// Runs `jarvis clips` on an empty log database in `folder` and checks that it writes no file.
+    fn exports_nothing(folder: &Path) -> anyhow::Result<()> {
+        let config = config_in(folder, &with_stores_in(folder))?;
+        SqliteLog::open(&Config::load(&config)?.log)?;
+        let out = folder.join("empty");
+        let line = ["jarvis", "clips"].map(OsStr::new);
+        let line = line
+            .into_iter()
+            .chain([config.as_os_str(), out.as_os_str()]);
+        unchanged(&config, || Command::try_parse_from(line)?.run())?;
+        assert_eq!(fs::read_dir(&out)?.count(), 0);
+        Ok(())
     }
 
     /// AC-23.4-3.
     #[tokio::test]
     async fn ac_23_4_3_clips_does_not_change_the_database() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
-        let config = config_in(folder.path(), &with_stores_in(folder.path()))?;
-        let out = folder.path().join("empty");
-        let line = ["jarvis", "clips"].map(OsStr::new);
-        let line = line
-            .into_iter()
-            .chain([config.as_os_str(), out.as_os_str()]);
-        Command::try_parse_from(line)?.run()?;
-        assert_eq!(fs::read_dir(&out)?.count(), 0);
-        assert_eq!(clip_rows(&config)?, []);
-        stocked(folder.path()).await?;
-        let rows = clip_rows(&config)?;
-        for _ in 0..2 {
-            clips(&config, &folder.path().join("full"), &mut Vec::new())?;
-            assert_eq!(clip_rows(&config)?, rows);
-        }
-        Ok(())
+        exports_nothing(folder.path())?;
+        let (config, _, _) = stocked(folder.path()).await?;
+        let full = folder.path().join("full");
+        unchanged(&config, || clips(&config, &full, &mut Vec::new()))?;
+        unchanged(&config, || clips(&config, &full, &mut Vec::new()))
     }
 
     /// One response for each intent of `catalog` and each answer pool.

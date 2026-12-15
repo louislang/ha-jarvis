@@ -7,6 +7,7 @@ use std::sync::MutexGuard;
 use async_trait::async_trait;
 use jiff::Timestamp;
 use rusqlite::Connection;
+use rusqlite::OpenFlags;
 use rusqlite::OptionalExtension;
 use rusqlite::Params;
 use rusqlite::Row;
@@ -115,11 +116,27 @@ impl SqliteLog {
         }
         transaction.pragma_update(None, "user_version", current)?;
         transaction.commit()?;
-        Ok(Self {
+        Ok(Self::with(connection, config))
+    }
+
+    /// Opens the existing database of `config` read-only, without a migration.
+    ///
+    /// # Errors
+    ///
+    /// The database does not exist or cannot open.
+    pub fn open_read_only(config: &LogConfig) -> anyhow::Result<Self> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY;
+        let connection = Connection::open_with_flags(&config.database, flags)?;
+        Ok(Self::with(connection, config))
+    }
+
+    /// The log of `connection` with the retention of `config`.
+    fn with(connection: Connection, config: &LogConfig) -> Self {
+        Self {
             connection: Arc::new(Mutex::new(connection)),
             audio_days: config.audio_days,
             record_days: config.record_days,
-        })
+        }
     }
 
     /// The largest stored interaction ID, or `None` without interactions.
