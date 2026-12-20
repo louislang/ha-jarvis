@@ -394,7 +394,7 @@ impl Conversation {
     /// The reply to the transcript `text` in `context` and its work. An answer in the live clip
     /// session of the satellite goes to the clip desk before any other step. An answer to the open
     /// dialog of the satellite, else of the conversation, can cancel it, fill it or ask again. A
-    /// bare "stop" on a satellite where Jarvis does nothing pauses the music there. Else the
+    /// bare "stop" on a satellite where Jarvis does nothing pauses all music. Else the
     /// System One prediction of the normalized text in the area name of the satellite device, its
     /// decision and its dispatch, or the answer of a deferred job when `context` has no
     /// satellite. A question opens a dialog. A new request from a satellite counts in the habits.
@@ -1138,8 +1138,7 @@ impl Conversation {
     }
 
     /// The decision for `prediction` of `request` in the current hot cache and pools, after the
-    /// bare resume (`resume`). A clear shuffle intent acts on the player that plays now
-    /// (`decide::on_playing`).
+    /// bare resume (`resume`) and the commands on the players that play (`playing`).
     fn decided(
         &self,
         mut prediction: Prediction,
@@ -1151,8 +1150,8 @@ impl Conversation {
             resume(&mut prediction, request.area.as_ref(), catalog, &cache);
         }
         let rng = &mut self.rng.lock().expect("no lock holder panics");
-        if let Some(intent) = self.shuffle(&prediction, catalog) {
-            return decide::on_playing(intent, request, &cache, &pools, rng);
+        if let Some(decision) = self.playing(&prediction, request, catalog, &cache, &pools, rng) {
+            return decision;
         }
         decide::decide(
             &prediction,
@@ -1165,17 +1164,30 @@ impl Conversation {
         )
     }
 
-    /// The top intent of the clear `prediction` in `catalog` when its service is
-    /// `media_player.shuffle_set`.
-    fn shuffle<'a>(&self, prediction: &Prediction, catalog: &'a Catalog) -> Option<&'a Intent> {
+    /// The decision of a clear shuffle intent on the player that plays now (`decide::on_playing`),
+    /// or of a clear `music_pause` on all players that play (`decide::on_all_playing`). `None` for
+    /// another prediction, or a `music_pause` whose area slot names no area and not the house.
+    fn playing(
+        &self,
+        prediction: &Prediction,
+        request: &Request,
+        catalog: &Catalog,
+        cache: &StateCache,
+        pools: &Pools,
+        rng: &mut StdRng,
+    ) -> Option<Decision> {
         let (label, _) = prediction
             .ranked
             .first()
             .filter(|_| self.is_clear(prediction))?;
         let mut intents = catalog.intents.iter();
         let intent = intents.find(|intent| &intent.name == label)?;
-        let service = intent.service.as_deref();
-        (service == Some("media_player.shuffle_set")).then_some(intent)
+        if intent.service.as_deref() == Some("media_player.shuffle_set") {
+            return Some(decide::on_playing(intent, request, cache, pools, rng));
+        }
+        // By the name, because `tv_pause` has the same service.
+        let pause = intent.name == "music_pause";
+        pause.then(|| decide::on_all_playing(intent, prediction, request, cache, pools, rng))?
     }
 
     /// `prediction` with its Plex title matched against the title list (`retitled`), or
@@ -6821,7 +6833,8 @@ mod tests {
         let (_cache, conversation) = rung(&home, Vec::new(), chicken, TimerEnd::Finished).await;
         tokio::time::sleep(Duration::from_secs(16)).await;
         let text = from_office(&conversation, "stop").await?;
-        assert_eq!(text, "Okay.");
+        // The Office satellite does nothing, so its bare "stop" pauses the music (AC-25.2-4).
+        assert!(NOTHING_PLAYING.contains(&text.as_str()), "{text}");
         tokio::time::sleep(Duration::from_secs(300)).await;
         assert_eq!(announces(&home).len(), 8);
         Ok(())
@@ -7136,17 +7149,20 @@ mod tests {
         settled(conversation, text, in_kitchen()).await
     }
 
-    /// AC-20.3-1.
+    /// AC-25.2-3.
     #[tokio::test(start_paused = true)]
-    async fn ac_20_3_1_idle_stop_pauses_the_music() -> anyhow::Result<()> {
+    async fn ac_25_2_3_idle_stop_pauses_each_playing_speaker() -> anyhow::Result<()> {
         let home = Arc::new(FakeHome::default());
-        let (_cache, conversation) = pausing(&home, &Arc::default(), &[])?;
+        let (cache, conversation) = pausing(&home, &Arc::default(), &[])?;
+        let speakers = [SPEAKER, "media_player.carson_office"];
+        cache.send_modify(|cache| set_playing(cache, &speakers));
+        let Handled { text, after } = conversation.handle("stop", in_kitchen()).await?;
         assert_eq!(
-            in_the_kitchen(&conversation, "stop").await?,
-            "Pausing the music."
+            (text.as_str(), home.calls()),
+            ("Pausing the music.", Vec::new())
         );
-        let pause = service("media_player", "media_pause", SPEAKER);
-        assert_eq!(home.calls(), [pause]);
+        after.expect("the pause call").await?;
+        assert_eq!(home.calls(), [pause_on(&speakers)]);
         Ok(())
     }
 
@@ -7173,14 +7189,19 @@ mod tests {
         Ok(())
     }
 
-    /// AC-20.3-4.
+    /// AC-25.2-4.
     #[tokio::test(start_paused = true)]
-    async fn ac_20_3_4_stop_without_a_speaker_is_cancelled() -> anyhow::Result<()> {
-        let reasoner = Arc::new(FakeReasoner::default());
-        let (cache, conversation) = pausing(&Arc::default(), &reasoner, &[])?;
+    async fn ac_25_2_4_stop_without_a_player_says_nothing_is_playing() -> anyhow::Result<()> {
+        let (home, reasoner) = (
+            Arc::new(FakeHome::default()),
+            Arc::new(FakeReasoner::default()),
+        );
+        let (cache, conversation) = pausing(&home, &reasoner, &[])?;
         let speaker = |id: &Arc<str>| id.starts_with("media_player.");
         cache.send_modify(|cache| cache.states.retain(|id, _| !speaker(id)));
-        assert_eq!(in_the_kitchen(&conversation, "stop").await?, "Okay.");
+        let text = in_the_kitchen(&conversation, "stop").await?;
+        assert!(NOTHING_PLAYING.contains(&text.as_str()), "{text}");
+        assert_eq!(home.calls(), []);
         assert_eq!(reasoner.questions(), [] as [&str; 0]);
         Ok(())
     }
@@ -7345,10 +7366,22 @@ mod tests {
         state: &str,
         changed: &[(&str, i64)],
     ) -> anyhow::Result<(Handled, Arc<FakeHome>)> {
-        let home = Arc::new(FakeHome::default());
+        acted(bare(label), device, |cache| restate(cache, state, changed)).await
+    }
+
+    /// The answer to `prediction` from the satellite device `device` and the house, after `change`
+    /// of the hot cache.
+    async fn acted(
+        prediction: Prediction,
+        device: Option<&str>,
+        change: impl FnOnce(&mut StateCache),
+    ) -> anyhow::Result<(Handled, Arc<FakeHome>)> {
+        let (home, classifier) = (Arc::new(FakeHome::default()), FakeClassifier::default());
+        let label = prediction.ranked[0].0.clone();
+        classifier.script(prediction);
         let (cache, _changes, mut conversation) =
-            still_with(&home, "idle", classifier(Some(label)), Arc::default());
-        cache.send_modify(|cache| restate(cache, state, changed));
+            still_with(&home, "idle", Arc::new(classifier), Arc::default());
+        cache.send_modify(change);
         let catalog = crate::load_catalog(Path::new("intents.toml"))?;
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
         conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
@@ -7357,7 +7390,7 @@ mod tests {
             satellite_id: device.map(|_| SATELLITE.to_owned()),
             ..Context::default()
         };
-        Ok((conversation.handle(label, context).await?, home))
+        Ok((conversation.handle(&label, context).await?, home))
     }
 
     /// Gives each of `changed` the state `state`, changed at its second, in `cache`.
@@ -7462,6 +7495,112 @@ mod tests {
                 "{playing:?}"
             );
         }
+        Ok(())
+    }
+
+    /// The replies of the pool `nothing_playing`.
+    const NOTHING_PLAYING: [&str; 2] = ["Nothing is playing.", "No music is playing."];
+
+    /// The Living Room satellite device.
+    const LIVING_ROOM: &str = "b80f5f77cdcc0c658356532eff4e844c";
+
+    /// The playing speakers of AC-25.1-1, in the order of the hot cache.
+    const THREE: [&str; 3] = [
+        SPEAKER,
+        "media_player.carson_living_room_media_player",
+        "media_player.downstairs",
+    ];
+
+    /// A prediction of `label` with 0.9 and no slots.
+    fn bare(label: &str) -> Prediction {
+        let ranked = vec![(label.to_owned(), 0.9)];
+        Prediction {
+            ranked,
+            slots: Vec::new(),
+        }
+    }
+
+    /// Gives each of `speakers` the state `playing` in `cache`.
+    fn set_playing(cache: &mut StateCache, speakers: &[&str]) {
+        let changed: Vec<(&str, i64)> = speakers.iter().map(|&id| (id, 0)).collect();
+        restate(cache, "playing", &changed);
+    }
+
+    /// Gives `cache` the states of AC-25.1-1, with `tv` for the Apple TV.
+    fn playing_three(cache: &mut StateCache, tv: &str) {
+        restate(
+            cache,
+            "unavailable",
+            &[("media_player.carson_living_room", 0)],
+        );
+        restate(cache, tv, &[("media_player.living_room", 0)]);
+        set_playing(cache, &THREE);
+    }
+
+    /// The `media_player.media_pause` call on `speakers`.
+    fn pause_on(speakers: &[&str]) -> ServiceCall {
+        let mut call = service("media_player", "media_pause", speakers[0]);
+        call.target = speakers.iter().map(|&id| id.to_owned()).collect();
+        call
+    }
+
+    /// AC-25.2-1.
+    #[tokio::test(start_paused = true)]
+    async fn ac_25_2_1_pause_calls_each_playing_speaker_of_the_house() -> anyhow::Result<()> {
+        for tv in ["idle", "playing"] {
+            let change = |cache: &mut StateCache| playing_three(cache, tv);
+            let (handled, home) = acted(bare("music_pause"), Some(LIVING_ROOM), change).await?;
+            assert_eq!(handled.text, "Pausing the music.", "{tv}");
+            assert_eq!(home.calls(), [], "a call before the reply");
+            handled.after.expect("a call").await?;
+            assert_eq!(home.calls(), [pause_on(&THREE)], "{tv}");
+        }
+        Ok(())
+    }
+
+    /// AC-25.2-2.
+    #[tokio::test(start_paused = true)]
+    async fn ac_25_2_2_pause_with_nothing_playing_replies_with_no_call() -> anyhow::Result<()> {
+        let change = |cache: &mut StateCache| {
+            restate(cache, "playing", &[("media_player.living_room", 0)]);
+            restate(cache, "paused", &[("media_player.carson_office", 0)]);
+        };
+        let (handled, home) = acted(bare("music_pause"), Some(LIVING_ROOM), change).await?;
+        assert!(
+            NOTHING_PLAYING.contains(&handled.text.as_str()),
+            "{}",
+            handled.text
+        );
+        assert!(handled.after.is_none() && home.calls().is_empty());
+        Ok(())
+    }
+
+    /// AC-25.2-5.
+    #[tokio::test(start_paused = true)]
+    async fn ac_25_2_5_named_group_pauses_only_the_group() -> anyhow::Result<()> {
+        let (group, office) = ("media_player.downstairs", "media_player.carson_office");
+        for (speakers, target) in [([group, office], group), ([SPEAKER, office], SPEAKER)] {
+            let prediction = predicted("music_pause", 0.9, ("area", "downstairs speakers"));
+            let change = |cache: &mut StateCache| set_playing(cache, &speakers);
+            let (handled, home) = acted(prediction, Some(OFFICE), change).await?;
+            handled.after.expect("a call").await?;
+            assert_eq!(home.calls(), [pause_on(&[target])], "{speakers:?}");
+        }
+        Ok(())
+    }
+
+    /// AC-25.2-6.
+    #[tokio::test(start_paused = true)]
+    async fn ac_25_2_6_next_keeps_the_lowest_speaker_of_the_room() -> anyhow::Result<()> {
+        let change = |cache: &mut StateCache| playing_three(cache, "idle");
+        let (handled, home) = acted(bare("music_next"), Some(LIVING_ROOM), change).await?;
+        handled.after.expect("a call").await?;
+        let next = service(
+            "media_player",
+            "media_next_track",
+            "media_player.carson_living_room",
+        );
+        assert_eq!(home.calls(), [next]);
         Ok(())
     }
 
