@@ -16,7 +16,7 @@ This specification uses ASD-STE100 Simplified Technical English (STE).
 | `00-overview.md` | This file: the specification format, technical names, goals, examples and the phase index. |
 | `01-architecture.md` | Layers, ports, the System One model, decisions, latency budget, crates, files, configuration, machines, the reference house and the change map. |
 | `02-rules.md` | Code rules, Python rules, test rules, Quint rules, proof rules, PR rules and the required checks. |
-| `phase-00.md` to `phase-24.md` | One file for each phase. |
+| `phase-00.md` to `phase-25.md` | One file for each phase. |
 
 `CLAUDE.md` at the repository root holds the working rules for code changes. It must agree with `02-rules.md`.
 
@@ -156,7 +156,7 @@ A sub-phase can also have a **Field log**: steps on real hardware or accounts (s
 | G23 | Each proof about a domain function is a Verus proof, written in the same PR as the function. Verus also proves that no domain function overflows an integer, indexes out of bounds or fails an `expect`. The only trusted code is the contracts in `src/domain/contracts.rs`. |
 | G24 | Jarvis has a tab in the HA sidebar: the review of interactions and proposals, the status of Jarvis (online, training or restarting) and a form of chosen settings. A save restarts Jarvis. When the start with the new settings fails, Jarvis puts the last good settings back and shows the rollback. The status entity shows the status to dashboards and automations, also when Jarvis is down, and it stays after an HA restart. |
 | G25 | You can set a generic or a named timer by voice, ask for the time left, and cancel, pause and resume a timer. The timers run in the timer helpers of HA, and they survive a restart of Jarvis. When a timer ends, the satellite that set it announces it every 15 s for up to 2 minutes, or until the user says "stop". While a timer runs, the LED ring of that satellite shows its progress. |
-| G26 | "Stop" or "never mind" on a satellite ends what Jarvis does there: its speech, its queued answers, its pending System Two and fetch work, its open question and its ringing timer, and Jarvis says "Okay.". A bare "stop" when Jarvis does nothing there pauses the music of the room. "Mute" stops Jarvis and turns on the microphone mute of that satellite through HA, until you unmute it or until the end of "mute for N minutes". |
+| G26 | "Stop" or "never mind" on a satellite ends what Jarvis does there: its speech, its queued answers, its pending System Two and fetch work, its open question and its ringing timer, and Jarvis says "Okay.". "Stop the music" pauses all music that plays in the house, or only the speakers of a named area or group. A bare "stop" when Jarvis does nothing there pauses all music that plays in the house. "Mute" stops Jarvis and turns on the microphone mute of that satellite through HA, until you unmute it or until the end of "mute for N minutes". |
 | G27 | The satellites wake on the bare word "Carson" with a microWakeWord model that is trained on the voices of the house. In the Jarvis tab, you start a clip session for one satellite and one person. Jarvis asks through that satellite, keeps each answer as a clip in `jarvis.db` and does not act on it. A command writes the clips as WAV files for the trainer, which runs outside Jarvis. |
 
 ### 1.1 Example System One Requests
@@ -234,3 +234,4 @@ Each line is one PR. The work order follows the rows of this table, not the phas
 | [22 Music Shuffle](phase-22.md) | 22.1 Shuffle target · 22.2 Shuffle commands · 22.3 Playlist shuffle |
 | [23 Wake Word Carson](phase-23.md) | 23.1 Clip store · 23.1b Clip sessions · 23.2 Clip prompts · 23.3 Clip tab · 23.4 Clip export |
 | [24 Perceived Latency](phase-24.md) | 24.1 Input gain |
+| [25 Stop All Music](phase-25.md) | 25.1 Playing speakers · 25.2 Pause all music |
