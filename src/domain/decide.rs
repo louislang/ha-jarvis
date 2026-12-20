@@ -451,17 +451,87 @@ pub fn on_playing(
     pools: &Pools,
     rng: &mut StdRng,
 ) -> Decision {
-    let Some(player) = select::playing_player(intent, request.area.as_ref(), cache) else {
+    match select::playing_player(intent, request.area.as_ref(), cache) {
+        Some(player) => on_players(intent, request, &[player], pools, rng),
+        None => on_players(intent, request, &[], pools, rng),
+    }
+}
+
+/// The decision of the command `intent` on all of its candidates that play: in the area of the
+/// first area slot of `prediction`, else in the house. `None` when that slot names no area and not
+/// the house.
+#[verus_spec(decision =>
+    requires
+        pools@.contains_key(crate::domain::contracts::string_key(intent.name@)),
+        pools@.contains_key(crate::domain::contracts::string_key("nothing_playing"@)),
+        pools@.contains_key(crate::domain::contracts::string_key("filler"@)),
+        responses::filled(pools@),
+    ensures
+        decision is None <==> unnamed(prediction.slots@, *cache),
+        decision matches Some(made) ==> exists|area: Option<AreaId>| #[trigger] scoped(*prediction, *cache, area)
+            && on_all(*intent, *request, *cache, area, made),
+)]
+#[must_use]
+pub fn on_all_playing(
+    intent: &Intent,
+    prediction: &Prediction,
+    request: &Request,
+    cache: &StateCache,
+    pools: &Pools,
+    rng: &mut StdRng,
+) -> Option<Decision> {
+    let area = match area_slot(&prediction.slots) {
+        None => None,
+        Some(slot) => {
+            let name = prediction.slots[slot].value.as_str();
+            let area = cache.area_by_name(name);
+            if area.is_none() && !is_house_name(name) {
+                return None;
+            }
+            area
+        }
+    };
+    let players = select::playing_players(intent, area, cache);
+    proof! {
+        assert(select::texts_of(players@).len() == players@.len());
+        assert(scoped(*prediction, *cache, crate::domain::state_cache::owned(area)));
+    }
+    Some(on_players(intent, request, &players, pools, rng))
+}
+
+/// The decision of the command `intent` on `players`, with the form of address of `request`, or a
+/// reply from `nothing_playing` with no call when `players` is empty.
+#[verus_spec(decision =>
+    requires
+        pools@.contains_key(crate::domain::contracts::string_key(intent.name@)),
+        pools@.contains_key(crate::domain::contracts::string_key("nothing_playing"@)),
+        pools@.contains_key(crate::domain::contracts::string_key("filler"@)),
+        responses::filled(pools@),
+    ensures
+        players@.len() == 0 ==> (decision matches Decision::Reply { reply, call: None } && reply.pool@ == "nothing_playing"@),
+        players@.len() > 0 ==> deferred(decision, request.transcript)
+            || (decision matches Decision::Reply { call: Some(made), .. }
+            && (intent.service matches Some(service) && served(service@, made))
+            && entity_ids(made.target@) == players@),
+)]
+fn on_players(
+    intent: &Intent,
+    request: &Request,
+    players: &[EntityId],
+    pools: &Pools,
+    rng: &mut StdRng,
+) -> Decision {
+    if players.is_empty() {
         return Decision::Reply {
             reply: choose(pools, "nothing_playing", None, rng),
             call: None,
         };
-    };
+    }
     let mut context = Map::new();
     if let Some(address) = &request.address {
         context.insert("address".to_owned(), Value::from(address.clone()));
     }
-    match serve(intent, &[player], &context, pools, rng) {
+    match serve(intent, players, &context, pools, rng) {
         Some(decision) => decision,
         None => defer(request, pools, rng),
     }
@@ -1696,6 +1766,33 @@ pub open spec fn located(prediction: Prediction, request: Request, cache: StateC
             || (!area_named(cache, prediction.slots@[slot].value@)
             && house_name(prediction.slots@[slot].value@) && request.area == Some(area))
     &&& unslotted(prediction.slots@) ==> request.area == Some(area)
+}
+
+/// True when the first area slot of `slots` names no area of `cache` and not the house.
+pub open spec fn unnamed(slots: Seq<Slot>, cache: StateCache) -> bool {
+    exists|slot: int| #[trigger] first_area(slots, slot) && !area_named(cache, slots[slot].value@)
+        && !house_name(slots[slot].value@)
+}
+
+/// True when `area` is the area of the first area slot of `prediction`, or `None` when
+/// `prediction` has no area slot or its first area slot names the house and no area.
+pub open spec fn scoped(prediction: Prediction, cache: StateCache, area: Option<AreaId>) -> bool {
+    &&& forall|slot: int| #[trigger] first_area(prediction.slots@, slot) ==> match area {
+        Some(area) => area_called(cache, prediction.slots@[slot].value@, area),
+        None => !area_named(cache, prediction.slots@[slot].value@) && house_name(prediction.slots@[slot].value@),
+    }
+    &&& unslotted(prediction.slots@) ==> area is None
+}
+
+/// True when `decision` is a reply from `nothing_playing` with no call when no candidate of `intent`
+/// plays in `area`, else a System Two job or the call of the service of `intent` on each of them.
+pub open spec fn on_all(intent: Intent, request: Request, cache: StateCache, area: Option<AreaId>, decision: Decision) -> bool {
+    let players = select::playing_ids(intent, cache, area, cache.entities@.len() as int);
+    &&& players.len() == 0 ==> (decision matches Decision::Reply { reply, call: None } && reply.pool@ == "nothing_playing"@)
+    &&& players.len() > 0 ==> deferred(decision, request.transcript)
+        || (decision matches Decision::Reply { call: Some(made), .. }
+        && (intent.service matches Some(service) && served(service@, made))
+        && select::texts_of(entity_ids(made.target@)) == players)
 }
 
 /// True when the first area slot of `slots` names no area of `cache` and names the house.
@@ -3618,6 +3715,118 @@ mod tests {
             let decision = shuffled(area, &[]);
             let replied = matches!(&decision, Decision::Reply { reply, call: None } if reply.pool == "nothing_playing");
             assert!(replied, "{area:?}: {decision:?}");
+        }
+    }
+
+    /// The states of AC-25.1-1.
+    const FIELD: [(&str, &str); 4] = [
+        (LIVING_SPEAKER, "unavailable"),
+        (KITCHEN_SPEAKER, "playing"),
+        (SPEAKER, "playing"),
+        (DOWNSTAIRS, "playing"),
+    ];
+
+    /// The states of AC-25.1-2.
+    const SILENT: [(&str, &str); 2] = [(TV, "playing"), ("media_player.carson_office", "paused")];
+
+    /// The reference house with each player of `states` in its state.
+    fn in_states(states: &[(&str, &str)]) -> StateCache {
+        let mut snapshot = house();
+        for state in &mut snapshot.states {
+            if let Some((_, wanted)) = states.iter().find(|(id, _)| state.entity_id == *id) {
+                (*wanted).clone_into(&mut state.state);
+            }
+        }
+        StateCache::load(snapshot)
+    }
+
+    /// The decision of `on_all_playing` for `music_pause` with the area slot `slot` on the
+    /// satellite in `area` of `cache`.
+    fn paused_all(slot: Option<&str>, area: Option<&str>, cache: &StateCache) -> Option<Decision> {
+        let catalog = catalog();
+        let mut intents = catalog.intents.iter();
+        let intent = intents.find(|intent| intent.name == "music_pause");
+        let slots = slot.map(|value| Slot {
+            name: "area".to_owned(),
+            value: value.to_owned(),
+        });
+        let prediction = Prediction {
+            ranked: vec![("music_pause".to_owned(), 1.0)],
+            slots: slots.into_iter().collect(),
+        };
+        let request = Request {
+            transcript: String::new(),
+            area: area.map(|area| AreaId(area.to_owned())),
+            now: Timestamp::UNIX_EPOCH,
+            address: None,
+        };
+        let intent = intent.expect("intents.toml has music_pause");
+        on_all_playing(
+            intent,
+            &prediction,
+            &request,
+            cache,
+            &filed(),
+            &mut StdRng::seed_from_u64(1),
+        )
+    }
+
+    /// The target of the pause of `decision`, which replies "Pausing the music.".
+    fn paused_target(decision: Option<Decision>) -> Vec<String> {
+        let decision = decision.expect("a decision");
+        let text = "Pausing the music.";
+        let replied = matches!(&decision, Decision::Reply { reply, .. } if reply.text == text);
+        assert!(replied, "{decision:?}");
+        let call = called(decision);
+        let service = format!("{}.{}", call.domain, call.service);
+        assert_eq!(service, "media_player.media_pause");
+        call.target
+    }
+
+    /// True when `decision` replies from `nothing_playing` with no call.
+    fn nothing(decision: Option<&Decision>) -> bool {
+        matches!(decision, Some(Decision::Reply { reply, call: None }) if reply.pool == "nothing_playing")
+    }
+
+    /// AC-25.1-3.
+    #[test]
+    fn ac_25_1_3_no_slot_pauses_each_playing_speaker_of_the_house() {
+        let cache = in_states(&FIELD);
+        for area in [Some("living_room"), None] {
+            let target = paused_target(paused_all(None, area, &cache));
+            assert_eq!(target, [KITCHEN_SPEAKER, SPEAKER, DOWNSTAIRS], "{area:?}");
+        }
+    }
+
+    /// AC-25.1-4.
+    #[test]
+    fn ac_25_1_4_an_area_slot_pauses_the_playing_speakers_of_the_area() {
+        let cache = in_states(&FIELD);
+        let living_room = |slot| paused_all(Some(slot), Some("living_room"), &cache);
+        assert_eq!(paused_target(living_room("kitchen")), [KITCHEN_SPEAKER]);
+        let office = living_room("office");
+        assert!(nothing(office.as_ref()), "{office:?}");
+        let house = paused_target(living_room("the whole house"));
+        assert_eq!(house, [KITCHEN_SPEAKER, SPEAKER, DOWNSTAIRS]);
+    }
+
+    /// AC-25.1-5.
+    #[test]
+    fn ac_25_1_5_a_group_or_unknown_name_gives_none() {
+        let cache = in_states(&FIELD);
+        for slot in ["downstairs", "upstairs"] {
+            let decision = paused_all(Some(slot), Some("living_room"), &cache);
+            assert_eq!(decision, None, "{slot}");
+        }
+    }
+
+    /// AC-25.1-6.
+    #[test]
+    fn ac_25_1_6_nothing_playing_replies_with_no_call() {
+        let cache = in_states(&SILENT);
+        for area in [Some("living_room"), None] {
+            let decision = paused_all(None, area, &cache);
+            assert!(nothing(decision.as_ref()), "{area:?}: {decision:?}");
         }
     }
 }

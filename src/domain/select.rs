@@ -204,6 +204,41 @@ pub fn playing_player(
     Some(EntityId(cache.entities[chosen].entity_id.0.clone()))
 }
 
+/// The candidates of `intent` that play, in the order of the entities of `cache`. With an `area`,
+/// only the candidates that `area_of_entity` puts in it.
+#[verus_spec(found =>
+    ensures
+        texts_of(found@) == playing_ids(*intent, *cache, crate::domain::state_cache::owned(area), cache.entities@.len() as int),
+)]
+#[must_use]
+pub fn playing_players(
+    intent: &Intent,
+    area: Option<&AreaId>,
+    cache: &StateCache,
+) -> Vec<EntityId> {
+    let mut found = Vec::new();
+    let mut index = 0;
+    #[cfg_attr(verus_only, verus_spec(
+        invariant
+            index <= cache.entities@.len(),
+            texts_of(found@) == playing_ids(*intent, *cache, crate::domain::state_cache::owned(area), index as int),
+        decreases cache.entities@.len() - index,
+    ))]
+    while index < cache.entities.len() {
+        match standing(intent, area, cache, index) {
+            Some((_, here, _)) if here || area.is_none() => {
+                found.push(EntityId(cache.entities[index].entity_id.0.clone()));
+            }
+            Some(_) | None => {}
+        }
+        proof! {
+            assert(texts_of(found@) =~= playing_ids(*intent, *cache, crate::domain::state_cache::owned(area), index + 1));
+        }
+        index += 1;
+    }
+    found
+}
+
 /// The index, the place in `area` and the `last_updated` of the entity at `index` when `live`.
 #[verus_spec(found =>
     requires
@@ -1110,6 +1145,20 @@ pub open spec fn homed(cache: StateCache, area: Option<AreaId>, id: EntityId) ->
     area matches Some(area) && placed_in(cache, id, area)
 }
 
+/// The IDs of the first `count` entities of `cache` that are `live` for `intent` and, with an
+/// `area`, `homed` in it, in order.
+pub open spec fn playing_ids(intent: Intent, cache: StateCache, area: Option<AreaId>, count: int) -> Seq<Seq<char>>
+    decreases count,
+{
+    if count <= 0 {
+        Seq::empty()
+    } else {
+        let before = playing_ids(intent, cache, area, count - 1);
+        let id = cache.entities@[count - 1].entity_id;
+        if live(intent, cache, count - 1) && (area is None || homed(cache, area, id)) { before.push(id.0@) } else { before }
+    }
+}
+
 /// True when the player `first` is ahead of the player `second`: in `area` when `second` is not,
 /// else with a later `last_updated`, else with an equal one and a lower entity ID.
 pub open spec fn ahead(cache: StateCache, area: Option<AreaId>, first: EntityId, second: EntityId) -> bool {
@@ -1510,6 +1559,40 @@ mod tests {
             let house = playing_house(&[("media_player.living_room", 0)]);
             let house = changed(house, "paused", &[(OFFICE_SPEAKER, 0)]);
             assert_eq!(playing_in(Some(area), house), None, "{area}");
+        }
+    }
+
+    /// The entity IDs that `playing_players` gives for `music_pause` in `area` of `snapshot`.
+    fn players_in(area: Option<&str>, snapshot: &Snapshot) -> Vec<String> {
+        let area = area.map(|area| AreaId(area.to_owned()));
+        let cache = StateCache::load(snapshot.clone());
+        let ids = playing_players(&intent("music_pause"), area.as_ref(), &cache);
+        ids.into_iter().map(|id| id.0).collect()
+    }
+
+    /// AC-25.1-1.
+    #[test]
+    fn ac_25_1_1_playing_players_gives_each_playing_candidate_in_order() {
+        let speaker = "media_player.carson_living_room_media_player";
+        let playing = [
+            (KITCHEN_SPEAKER, 0),
+            (speaker, 0),
+            ("media_player.downstairs", 0),
+        ];
+        let unavailable = [("media_player.carson_living_room", 0)];
+        let house = changed(playing_house(&playing), "unavailable", &unavailable);
+        let all = [KITCHEN_SPEAKER, speaker, "media_player.downstairs"];
+        assert_eq!(players_in(None, &house), all);
+        assert_eq!(players_in(Some("living_room"), &house), [speaker]);
+    }
+
+    /// AC-25.1-2.
+    #[test]
+    fn ac_25_1_2_no_playing_speaker_gives_an_empty_list() {
+        let house = playing_house(&[("media_player.living_room", 0)]);
+        let house = changed(house, "paused", &[(OFFICE_SPEAKER, 0)]);
+        for area in [None, Some("living_room")] {
+            assert_eq!(players_in(area, &house), Vec::<String>::new(), "{area:?}");
         }
     }
 }
