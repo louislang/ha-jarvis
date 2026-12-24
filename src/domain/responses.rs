@@ -538,11 +538,7 @@ fn variables(name: &str, catalog: &Catalog) -> BTreeSet<String> {
         return timer_variables();
     }
     let mut variables = BTreeSet::new();
-    let Some(intent) = catalog
-        .intents
-        .iter()
-        .find(|intent| intent.name.as_str() == name)
-    else {
+    let Some(intent) = catalog.intent(name) else {
         return variables;
     };
     catalog::insert_slots(intent, &mut variables);
@@ -1486,8 +1482,7 @@ mod tests {
     fn ac_21_1_7_tv_resume_and_rewind_are_valid() {
         let catalog: Catalog = toml::from_str(INTENTS).expect("intents.toml is a catalog");
         let names = ["tv_resume", "tv_rewind"];
-        let intents = catalog.intents.iter();
-        let found = intents.filter(|intent| names.contains(&intent.name.as_str()));
+        let found = names.iter().filter_map(|name| catalog.intent(name));
         assert_eq!(found.count(), 2, "intents.toml has tv_resume and tv_rewind");
         assert_eq!(catalog::validate_catalog(&catalog), Ok(()));
         assert_eq!(validate(|_, _| {}), Ok(()));

@@ -1180,8 +1180,7 @@ impl Conversation {
             .ranked
             .first()
             .filter(|_| self.is_clear(prediction))?;
-        let mut intents = catalog.intents.iter();
-        let intent = intents.find(|intent| &intent.name == label)?;
+        let intent = catalog.intent(label)?;
         if intent.service.as_deref() == Some("media_player.shuffle_set") {
             return Some(decide::on_playing(intent, request, cache, pools, rng));
         }
@@ -1210,10 +1209,7 @@ impl Conversation {
     fn prefetched(&self, prediction: &Prediction, request: &Request) -> Option<String> {
         let (label, probability) = prediction.ranked.first()?;
         let catalog = self.catalog.load();
-        let intent = catalog
-            .intents
-            .iter()
-            .find(|intent| &intent.name == label)?;
+        let intent = catalog.intent(label)?;
         let prefetch = intent.kind == Kind::Prefetch && *probability >= self.threshold;
         let fresh_min = intent.fresh_min.filter(|_| prefetch)?;
         self.stored(label, None, fresh_min, request)
@@ -1230,7 +1226,7 @@ impl Conversation {
             return None;
         };
         let catalog = self.catalog.load();
-        let intent = catalog.intents.iter().find(|intent| &intent.name == pool)?;
+        let intent = catalog.intent(pool)?;
         self.stored(pool, Some(call), intent.fresh_min?, request)
     }
 
@@ -1357,8 +1353,7 @@ impl Conversation {
         guard: Option<Guard>,
     ) -> (Chosen, Option<Work>) {
         let catalog = self.catalog.load();
-        let mut intents = catalog.intents.iter();
-        let intent = intents.find(|intent| intent.name == reply.pool);
+        let intent = catalog.intent(&reply.pool);
         let search = intent.is_some_and(|intent| intent.search);
         let kind = intent.and_then(|intent| intent.title.clone());
         let after = call.map(|call| self.after(call, (search, kind), request, guard));
@@ -1870,8 +1865,7 @@ impl Conversation {
     /// The `title` of the intent of the pool `pool`.
     fn title_kind(&self, pool: &str) -> Option<String> {
         let catalog = self.catalog.load();
-        let mut intents = catalog.intents.iter();
-        intents.find(|intent| intent.name == pool)?.title.clone()
+        catalog.intent(pool)?.title.clone()
     }
 
     /// The response data of the System Two `call`, with `return_response` when `read_services`
@@ -2414,10 +2408,7 @@ fn resume(
 /// names.
 fn title_slot<'a>(prediction: &'a Prediction, catalog: &'a Catalog) -> Option<(&'a str, &'a str)> {
     let (label, _) = prediction.ranked.first()?;
-    let intent = catalog
-        .intents
-        .iter()
-        .find(|intent| &intent.name == label)?;
+    let intent = catalog.intent(label)?;
     let kind = intent.title.as_deref()?;
     let slot = prediction.slots.iter().find(|slot| slot.name == kind)?;
     Some((kind, slot.value.as_str()))

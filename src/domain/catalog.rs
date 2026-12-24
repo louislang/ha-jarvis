@@ -25,6 +25,37 @@ pub struct Catalog {
     pub intents: Vec<Intent>,
 }
 
+#[verus_verify]
+impl Catalog {
+    /// The first intent with the name `name`.
+    #[verus_spec(found =>
+        ensures
+            match found {
+                Some(intent) => exists|index: int| first_named(*self, name@, index)
+                    && *intent == #[trigger] self.intents@[index],
+                None => !cataloged(*self, name@),
+            },
+    )]
+    #[must_use]
+    pub fn intent(&self, name: &str) -> Option<&Intent> {
+        let mut index = 0;
+        #[cfg_attr(verus_only, verus_spec(
+            invariant
+                index <= self.intents@.len(),
+                forall|earlier: int| 0 <= earlier < index
+                    ==> #[trigger] self.intents@[earlier].name@ != name@,
+            decreases self.intents@.len() - index,
+        ))]
+        while index < self.intents.len() {
+            if self.intents[index].name.as_str() == name {
+                return Some(&self.intents[index]);
+            }
+            index += 1;
+        }
+        None
+    }
+}
+
 /// One action that Jarvis can take.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -448,6 +479,18 @@ verus! {
 
 broadcast use crate::domain::contracts::axiom_string_obeys_cmp;
 
+/// True when `catalog` has an intent with the name `name`.
+pub open spec fn cataloged(catalog: Catalog, name: Seq<char>) -> bool {
+    exists|index: int| 0 <= index < catalog.intents@.len() && #[trigger] catalog.intents@[index].name@ == name
+}
+
+/// True when the intent at `index` of `catalog` is the first with the name `name`.
+pub open spec fn first_named(catalog: Catalog, name: Seq<char>, index: int) -> bool {
+    &&& 0 <= index < catalog.intents@.len()
+    &&& catalog.intents@[index].name@ == name
+    &&& forall|earlier: int| 0 <= earlier < index ==> #[trigger] catalog.intents@[earlier].name@ != name
+}
+
 /// True when every intent of `catalog` passes the checks.
 pub open spec fn valid_catalog(catalog: Catalog) -> bool {
     checked(catalog, catalog.intents@.len() as int)
@@ -658,6 +701,17 @@ mod tests {
         assert_eq!(result, Err(CatalogError::Unknown));
     }
 
+    /// AC-26.2-1.
+    #[test]
+    fn ac_26_2_1_intent_finds_the_intent_of_a_name() {
+        let catalog = catalog();
+        let found = catalog
+            .intent("lights_on")
+            .map(|intent| intent.name.as_str());
+        assert_eq!(found, Some("lights_on"));
+        assert_eq!(catalog.intent("no_such_intent"), None);
+    }
+
     /// AC-11.2-1.
     #[test]
     fn ac_11_2_1_habit_defaults_does_not_load() {
@@ -748,8 +802,7 @@ mod tests {
         let catalog = catalog();
         let queries = ["lock_query", "garage_door_query", "windows_query"];
         for name in queries {
-            let intent = catalog.intents.iter().find(|intent| intent.name == name);
-            let service = intent.map(|intent| intent.service.as_deref());
+            let service = catalog.intent(name).map(|intent| intent.service.as_deref());
             assert_eq!(service, Some(None), "{name} is an intent with no service");
         }
         let locking = catalog.intents.iter().find(|intent| {
@@ -772,10 +825,7 @@ mod tests {
     #[test]
     fn ac_14_2_9_intents_toml_has_fresh_min() {
         let catalog = catalog();
-        let fresh_min = |name: &str| {
-            let intent = catalog.intents.iter().find(|intent| intent.name == name);
-            intent.and_then(|intent| intent.fresh_min)
-        };
+        let fresh_min = |name: &str| catalog.intent(name).and_then(|intent| intent.fresh_min);
         assert_eq!(fresh_min("weather"), Some(30));
         assert_eq!(fresh_min("new_shows"), Some(60));
         assert_eq!(validate_catalog(&catalog), Ok(()));
@@ -800,10 +850,7 @@ mod tests {
     #[test]
     fn ac_18_18_4_intents_toml_has_the_command_verbs() {
         let catalog = catalog();
-        let verbs = |name: &str| {
-            let intent = catalog.intents.iter().find(|intent| intent.name == name);
-            intent.map(|intent| intent.verbs.join("/"))
-        };
+        let verbs = |name: &str| catalog.intent(name).map(|intent| intent.verbs.join("/"));
         assert_eq!(verbs("music_resume").as_deref(), Some("Resume/Unpause"));
         assert_eq!(verbs("lights_on").as_deref(), Some("Turn on"));
         let all: Vec<&String> = catalog.intents.iter().flat_map(|i| &i.verbs).collect();
@@ -817,10 +864,7 @@ mod tests {
     fn ac_21_2_6_resume_intent_and_pool_are_valid() -> anyhow::Result<()> {
         let catalog = crate::load_catalog(std::path::Path::new("intents.toml"))?;
         crate::load_pools(std::path::Path::new("responses.toml"), &catalog)?;
-        let mut intents = catalog.intents.iter();
-        let resume = intents
-            .find(|intent| intent.name == "resume")
-            .expect("a resume");
+        let resume = catalog.intent("resume").expect("a resume");
         assert!(resume.service.is_none());
         Ok(())
     }

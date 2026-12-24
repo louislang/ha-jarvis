@@ -380,7 +380,7 @@ fn has_domain(entity_id: &str, domains: &[&str]) -> bool {
         decision is Reply ==> prediction.ranked@.len() > 0
             && prediction.ranked@[0].0@ != "unknown"@
             && vstd::std_specs::cmp::ge_ensures::<f32>(prediction.ranked@[0].1, threshold, true),
-        prediction.ranked@.len() > 0 && !cataloged(*catalog, prediction.ranked@[0].0@)
+        prediction.ranked@.len() > 0 && !catalog::cataloged(*catalog, prediction.ranked@[0].0@)
             ==> deferred(decision, request.transcript),
         !(decision matches Decision::Defer { job: Job::Llm(_), .. }) && !(decision is Train)
             && !(decision is Timer) && !(decision is Mute)
@@ -406,16 +406,14 @@ pub fn decide(
     let Some((label, probability)) = prediction.ranked.as_slice().first() else {
         return defer(request, pools, rng);
     };
-    let (Some(index), true) = (
-        intent_index(catalog, label.as_str()),
-        *probability >= threshold,
-    ) else {
+    let (Some(intent), true) = (catalog.intent(label.as_str()), *probability >= threshold) else {
         return defer(request, pools, rng);
     };
     proof! {
-        assert(timing(*prediction, *catalog, threshold, index as int));
+        let index = choose|index: int| catalog::first_named(*catalog, label@, index)
+            && *intent == catalog.intents@[index];
+        assert(timing(*prediction, *catalog, threshold, index));
     }
-    let intent = &catalog.intents[index];
     if label.as_str() != "unknown"
         && matches!(intent.kind, Kind::Command | Kind::Query | Kind::Fetch)
     {
@@ -1354,32 +1352,6 @@ fn choose(pools: &Pools, name: &str, address: Option<&str>, rng: &mut StdRng) ->
     }
 }
 
-/// The index of the intent of `catalog` with the name `name`.
-#[verus_spec(found =>
-    ensures
-        match found {
-            Some(index) => index < catalog.intents@.len() && catalog.intents@[index as int].name@ == name@,
-            None => !cataloged(*catalog, name@),
-        },
-)]
-fn intent_index(catalog: &Catalog, name: &str) -> Option<usize> {
-    let mut index = 0;
-    #[cfg_attr(verus_only, verus_spec(
-        invariant
-            index <= catalog.intents@.len(),
-            forall|earlier: int| 0 <= earlier < index
-                ==> #[trigger] catalog.intents@[earlier].name@ != name@,
-        decreases catalog.intents@.len() - index,
-    ))]
-    while index < catalog.intents.len() {
-        if catalog.intents[index].name.as_str() == name {
-            return Some(index);
-        }
-        index += 1;
-    }
-    None
-}
-
 /// The best item of `results` for `name`, with `normalize` of each name: the first playlist with
 /// the name, else the first playlist whose name contains it, else the first artist, album or track
 /// with the name.
@@ -1514,11 +1486,6 @@ broadcast use {
     crate::domain::contracts::axiom_arc_str_maps_borrowed_key,
     vstd::seq_lib::lemma_seq_contains_after_push,
 };
-
-/// True when `catalog` has an intent with the name `name`.
-pub open spec fn cataloged(catalog: Catalog, name: Seq<char>) -> bool {
-    exists|index: int| 0 <= index < catalog.intents@.len() && #[trigger] catalog.intents@[index].name@ == name
-}
 
 /// True when `entity` is in `area` and `select` does not skip it.
 pub open spec fn present(cache: StateCache, area: AreaId, entity: crate::domain::state::Entity) -> bool {
@@ -3669,8 +3636,7 @@ mod tests {
     /// The decision of `on_playing` for a test shuffle intent on the satellite in `area` when each
     /// player of `players` is `playing`.
     fn shuffled(area: Option<&str>, players: &[(&str, &[(&str, Value)])]) -> Decision {
-        let mut intents = catalog().intents.into_iter();
-        let found = intents.find(|intent| intent.name == "music_pause");
+        let found = catalog().intent("music_pause").cloned();
         let mut shuffle = found.expect("intents.toml has music_pause");
         shuffle.name = "shuffle_on".to_owned();
         shuffle.service = Some("media_player.shuffle_set".to_owned());
@@ -3744,8 +3710,9 @@ mod tests {
     /// satellite in `area` of `cache`.
     fn paused_all(slot: Option<&str>, area: Option<&str>, cache: &StateCache) -> Option<Decision> {
         let catalog = catalog();
-        let mut intents = catalog.intents.iter();
-        let intent = intents.find(|intent| intent.name == "music_pause");
+        let intent = catalog
+            .intent("music_pause")
+            .expect("intents.toml has music_pause");
         let slots = slot.map(|value| Slot {
             name: "area".to_owned(),
             value: value.to_owned(),
@@ -3760,7 +3727,6 @@ mod tests {
             now: Timestamp::UNIX_EPOCH,
             address: None,
         };
-        let intent = intent.expect("intents.toml has music_pause");
         on_all_playing(
             intent,
             &prediction,
