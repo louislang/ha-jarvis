@@ -16,7 +16,7 @@ This specification uses ASD-STE100 Simplified Technical English (STE).
 | `00-overview.md` | This file: the specification format, technical names, goals, examples and the phase index. |
 | `01-architecture.md` | Layers, ports, the System One model, decisions, latency budget, crates, files, configuration, machines, the reference house and the change map. |
 | `02-rules.md` | Code rules, Python rules, test rules, Quint rules, proof rules, PR rules and the required checks. |
-| `phase-00.md` to `phase-26.md` | One file for each phase. |
+| `phase-00.md` to `phase-27.md` | One file for each phase. |
 
 `CLAUDE.md` at the repository root holds the working rules for code changes. It must agree with `02-rules.md`.
 
@@ -158,6 +158,7 @@ A sub-phase can also have a **Field log**: steps on real hardware or accounts (s
 | G25 | You can set a generic or a named timer by voice, ask for the time left, and cancel, pause and resume a timer. The timers run in the timer helpers of HA, and they survive a restart of Jarvis. When a timer ends, the satellite that set it announces it every 15 s for up to 2 minutes, or until the user says "stop". While a timer runs, the LED ring of that satellite shows its progress. |
 | G26 | "Stop" or "never mind" on a satellite ends what Jarvis does there: its speech, its queued answers, its pending System Two and fetch work, its open question and its ringing timer, and Jarvis says "Okay.". "Stop the music" pauses all music that plays in the house, or only the speakers of a named area or group. A bare "stop" when Jarvis does nothing there pauses all music that plays in the house. "Mute" stops Jarvis and turns on the microphone mute of that satellite through HA, until you unmute it or until the end of "mute for N minutes". |
 | G27 | The satellites wake on the bare word "Carson" with a microWakeWord model that is trained on the voices of the house. In the Jarvis tab, you start a clip session for one satellite and one person. Jarvis asks through that satellite, keeps each answer as a clip in `jarvis.db` and does not act on it. A command writes the clips as WAV files for the trainer, which runs outside Jarvis. |
+| G28 | A person who is not the developer installs Jarvis with one command on a Linux x86-64 host, with or without an NVIDIA GPU, or with Docker. A setup page in the browser takes the HA URL and the tokens, checks them against each service and saves them. An upgrade replaces only the shipped files and never changes your settings. The shipped files hold no data of one house. Each release has a semantic version, release notes, and a passed install on a clean host. |
 
 ### 1.1 Example System One Requests
 
@@ -233,3 +234,4 @@ Each line is one PR. The work order follows the rows of this table, not the phas
 | [24 Perceived Latency](phase-24.md) | 24.1 Input gain |
 | [25 Stop All Music](phase-25.md) | 25.1 Playing speakers · 25.2 Pause all music |
 | [26 Simplification](phase-26.md) | 26.1 No person variable · 26.2 One catalog lookup · 26.3 One saved row port · 26.4 Discovered speakers only · 26.5 Commands on the playing speakers · 26.6 Fixed configuration names |
+| [27 Product 1.0](phase-27.md) | 27.1 Version and release notes · 27.2 User settings file · 27.2b Settings form in the user file · 27.3 Neutral defaults · 27.4 Service checks · 27.5 Setup page · 27.5b Setup mode · 27.6 First training run · 27.7 fp16 model download · 27.8 Install script |
