@@ -605,8 +605,8 @@ mod tests {
     use crate::testing::fakes::FakeClock;
     use crate::testing::fakes::FakeHome;
     use crate::testing::fakes::FakeReasoner;
+    use crate::testing::fakes::FakeRowStore;
     use crate::testing::fakes::FakeStt;
-    use crate::testing::fakes::FakeTimerStore;
     use crate::testing::fakes::FakeTts;
     use crate::testing::fakes::FakeVoiceEmbedder;
     use crate::testing::fakes::SetClock;
@@ -1148,7 +1148,7 @@ mod tests {
     /// A timer desk with the ring of a generic timer of the Kitchen satellite on
     /// `timer.jarvis_1`.
     async fn ringing() -> anyhow::Result<Arc<TimerDesk>> {
-        let store = Arc::new(FakeTimerStore::default());
+        let store = Arc::new(FakeRowStore::default());
         let timer = Timer {
             satellite: Some("assist_satellite.kitchen".to_owned()),
             name: None,
@@ -1157,7 +1157,7 @@ mod tests {
             starting: false,
         };
         let helper = "timer.jarvis_1".to_owned();
-        *store.timers.lock().expect("no test panics") = Timers {
+        *store.value.lock().expect("no test panics") = Timers {
             timers: BTreeMap::from([(helper.clone(), timer)]),
             next: 1,
         };

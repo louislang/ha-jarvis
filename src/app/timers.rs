@@ -28,7 +28,7 @@ use crate::domain::timers::TimerAction;
 use crate::domain::timers::TimerInput;
 use crate::domain::timers::TimerRequest;
 use crate::domain::timers::Timers;
-use crate::ports::TimerStore;
+use crate::ports::RowStore;
 
 /// The time between the starts of two rings.
 pub const RING_INTERVAL: Duration = Duration::from_secs(15);
@@ -285,7 +285,7 @@ pub struct TimerDesk {
     /// The table and the view.
     desk: tokio::sync::Mutex<Desk>,
     /// The saved table.
-    store: Arc<dyn TimerStore>,
+    store: Arc<dyn RowStore<Timers>>,
     /// The least Jaro-Winkler similarity of a spoken name to a label: `dialog.choice_similarity`.
     similarity: f64,
 }
@@ -293,7 +293,7 @@ pub struct TimerDesk {
 impl TimerDesk {
     /// A desk with the table of `store`, whose start calls ended with the last run, and an empty
     /// view. Logs a failed load and starts with an empty table.
-    pub async fn new(store: Arc<dyn TimerStore>, similarity: f64) -> Self {
+    pub async fn new(store: Arc<dyn RowStore<Timers>>, similarity: f64) -> Self {
         let loaded = store.load().await.unwrap_or_else(|error| {
             tracing::warn!("the timer table did not load: {error:#}");
             Timers::default()
@@ -545,7 +545,7 @@ mod tests {
     use crate::domain::state::ServiceCall;
     use crate::domain::state::TimerEnd;
     use crate::domain::timers::Timer;
-    use crate::testing::fakes::FakeTimerStore;
+    use crate::testing::fakes::FakeRowStore;
     use crate::testing::fakes::timer_state;
 
     /// The Kitchen satellite.
@@ -557,20 +557,20 @@ mod tests {
     /// The second timer helper.
     const J2: &str = "timer.jarvis_2";
 
-    /// A desk on a `FakeTimerStore`.
+    /// A desk on a `FakeRowStore`.
     struct Fixture {
         /// The desk.
         desk: Arc<TimerDesk>,
         /// The store of the desk.
-        store: Arc<FakeTimerStore>,
+        store: Arc<FakeRowStore<Timers>>,
     }
 
     impl Fixture {
         /// A new desk on a store with `entries`.
         async fn new(entries: &[(&str, Timer)]) -> Self {
-            let store = Arc::new(FakeTimerStore::default());
+            let store: Arc<FakeRowStore<Timers>> = Arc::default();
             for (helper, timer) in entries {
-                let mut saved = store.timers.lock().expect("no test panics");
+                let mut saved = store.value.lock().expect("no test panics");
                 saved.timers.insert((*helper).to_owned(), timer.clone());
             }
             Self {
@@ -675,7 +675,7 @@ mod tests {
 
         /// The saved entry of `helper`.
         fn saved(&self, helper: &str) -> Option<Timer> {
-            let saved = self.store.timers.lock().expect("no test panics");
+            let saved = self.store.value.lock().expect("no test panics");
             saved.timers.get(helper).cloned()
         }
     }

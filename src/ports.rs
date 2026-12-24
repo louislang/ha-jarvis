@@ -26,7 +26,6 @@ use crate::domain::feedback::Spoken;
 use crate::domain::learn::LearnedIntent;
 use crate::domain::learn::PluginRequest;
 use crate::domain::model::Prediction;
-use crate::domain::mute::Mute;
 use crate::domain::speaker::Person;
 use crate::domain::speaker::Source;
 use crate::domain::speech::Audio;
@@ -35,7 +34,6 @@ use crate::domain::state::Event;
 use crate::domain::state::HomeConfig;
 use crate::domain::state::ServiceCall;
 use crate::domain::state::Snapshot;
-use crate::domain::timers::Timers;
 use crate::domain::training::TrainingSet;
 
 /// The name and the version that Jarvis gives to HA.
@@ -494,24 +492,14 @@ pub trait InteractionLog: Send + Sync {
     async fn prune(&self, now: Timestamp) -> anyhow::Result<()>;
 }
 
-/// The saved timer table.
+/// A value that one row of `jarvis.db` keeps.
 #[async_trait]
-pub trait TimerStore: Send + Sync {
-    /// The saved table, or an empty table when none is saved.
-    async fn load(&self) -> anyhow::Result<Timers>;
+pub trait RowStore<T>: Send + Sync {
+    /// The saved value, or the default value when none is saved.
+    async fn load(&self) -> anyhow::Result<T>;
 
-    /// Saves `timers` instead of the saved table.
-    async fn save(&self, timers: &Timers) -> anyhow::Result<()>;
-}
-
-/// The saved timed mutes.
-#[async_trait]
-pub trait MuteStore: Send + Sync {
-    /// The saved mutes, or none when none are saved.
-    async fn load(&self) -> anyhow::Result<Vec<Mute>>;
-
-    /// Saves `mutes` instead of the saved mutes.
-    async fn save(&self, mutes: &[Mute]) -> anyhow::Result<()>;
+    /// Saves `value` instead of the saved value.
+    async fn save(&self, value: &T) -> anyhow::Result<()>;
 }
 
 /// One recording of the wake word by one person through one satellite.
