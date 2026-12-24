@@ -15,7 +15,7 @@ This file uses the technical names in `00-overview.md` section 0.3. All sub-phas
 
 | # | Rule | Enforced by |
 |---|---|---|
-| R1 | Rust stable, edition 2024. Python is permitted only in `train/`. The other non-Rust code is the inline JavaScript of `src/adapters/review.html` and the Jarvis add-on: `repository.yaml` and the files of `addon/` that `01-architecture.md` section 8 lists (YAML, `Dockerfile`, `nginx` configuration, a start script of at most 10 lines and a static page with no script). | Review, structure tests of sub-phase 12.9g |
+| R1 | Rust stable, edition 2024. Python is permitted only in `train/`. The other non-Rust code is the inline JavaScript of `src/adapters/review.html` and the Jarvis add-on: `repository.yaml` and the files of `addon/` that `01-architecture.md` section 8 lists (YAML, `Dockerfile`, `nginx` configuration, a start script of at most 10 lines and a static page with no script), and the POSIX `sh` install script `install.sh` (sub-phase 27.8). | Review, structure tests of sub-phase 12.9g |
 | R2 | `cargo fmt --check` passes. | `rust-format` |
 | R3 | `cargo clippy --all-targets -- -D clippy::pedantic -D warnings` passes. | `rust-lint` |
 | R4 | A function has a maximum of 50 lines. | `rust-lint` (`too_many_lines`, `clippy.toml`) |
@@ -162,11 +162,12 @@ Every test gives the same result on every run with the same code.
 
 ### 7.1 PRs and Stacks
 
-1. One sub-phase is one PR with one concern. Two other kinds of PR exist:
+1. One sub-phase is one PR with one concern. Three other kinds of PR exist:
    - A spec PR changes only `docs/spec/` and `CLAUDE.md`. Its title is `Spec: <Title>`, and its branch is `spec-<short-title>`.
    - A fix PR changes code that is on `main`: it fixes a defect or updates a dependency. Its title is `Fix: <Title>`, and its branch is `fix-<short-title>`. A defect fix adds a test that fails before the fix.
+   - A release PR sets the semantic version of a release (`01-architecture.md` decision 48). It changes only `Cargo.toml`, `Cargo.lock` and `addon/config.yaml`. Its title is `Release: <version>`, and its branch is `release-<version>` (sub-phase 27.1).
 
-   A spec PR or a fix PR has the base `main`. It is not a layer of a phase stack.
+   A spec PR, a fix PR or a release PR has the base `main`. It is not a layer of a phase stack.
 2. Each PR starts in a fresh context: a new Claude Code session that reads only `CLAUDE.md`, `00-overview.md`, `01-architecture.md`, `02-rules.md`, the section of that sub-phase (or the sections that a spec or fix PR changes), and the sections that its proofs, criteria and model cite.
 3. Each phase is one stack of GitHub native stacked PRs, made with `gh stack`. The trunk is `main`. The layers are the sub-phases in order. The first layer of a phase can sit on the top layer of the previous phase while that stack is open.
 4. The branch name of a sub-phase is `<phase>.<n>-<short-title>`. Its PR title is `<phase>.<n> <Title>`. `<n>` is a number. A split part adds a letter to it (rule 8).

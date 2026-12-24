@@ -71,6 +71,7 @@ All ports are in `src/ports.rs`. A port gets a method only in the phase that use
 | `Assistant` | Driving | `info`, `listen` (gives a `Listening` session: `push`, `finish`), `handle`, `speak` | Implemented by `App` in `src/lib.rs`. Called by `adapters/wyoming.rs`. |
 | `Review` | Driving | `list`, `audio`, `mark`, `intents`, `proposals`, `resolve`, `people`, `assign` | Implemented by `app/review.rs`. Called by `adapters/web.rs`. |
 | `Control` | Driving | `status`, `settings`, `save`, `mutes`, `unmute`, `clips`, `start_clips`, `stop_clips` | Implemented in `src/lib.rs`. Called by `adapters/web.rs`. |
+| `Setup` | Driving | `save` | Implemented by `Installer` in `src/lib.rs`. Called by `adapters/setup.rs` in setup mode. |
 | `Home` | Driven | `snapshot`, `events`, `call`, `announce`, `ask`, `assist` | `adapters/ha.rs` |
 | `SpeechToText` | Driven | `stream` (first pass: gives `accept`, `partial`, `reset`), `transcribe` (second pass), `set_hotwords` | `adapters/sherpa.rs` |
 | `TextToSpeech` | Driven | `synth` | `adapters/supertonic.rs` |
@@ -188,6 +189,11 @@ Satellite ◀──audio─────┘◀── AudioChunk... ────�
 41. **Wake word clips through the satellites.** The satellites wake on "Carson" with a microWakeWord model on the device. The NVIDIA Docker trainer of TaterTotterson makes the model on the GPU host from clips of the voices of the house, while Jarvis is stopped. The clips come through the satellites, so they have the audio processing of the device. In a clip session, which you start in the Jarvis tab for one satellite and one person, Jarvis asks "Say the wake word." with `start_conversation` (decision 17). It keeps the audio of each answer as one clip in the table `clips` of `jarvis.db`, and asks again. An answer in a session never goes to System One or System Two, and the interaction log does not record it. A cancel phrase, the Stop button, a failed ask, or no answer within `dialog.timeout_s` after an ask ends the session. The sessions are in memory only. `prune` does not delete clips, so a later firmware can get a retrain. The command `jarvis clips` writes the clips as WAV files for the trainer. HA gets channel 0 of the XMOS chip, with AGC, and the wake word model hears channel 1, without AGC. Jarvis accepts this difference. Jarvis runs no trainer and has no wake word code (phase 23).
 42. **Input gain.** The satellites send quiet audio through HA: an RMS of about 0.005 to 0.009 of full scale, against about 0.05 to 0.1 for the TTS audio of the tests. The Silero VAD with `vad_threshold = 0.65` found no voice in it, so a live request never committed early and waited for `audio-stop`. The STT adapter multiplies each sample by the integer `asr.input_gain`, saturated at the `i16` limits, before the VAD and both passes. The stored audio and the voice embedding keep the samples that HA sends, so the embeddings stay comparable with the voice profiles. The audio stream has no satellite ID (decision 2), so one gain applies to all satellites. The GPU host has `input_gain = 4`. Without the key, the gain is 1 (phase 24).
 43. **Stop all music.** "Stop the music" (`music_pause`) with no area slot calls `media_player.media_pause` once, on each candidate of the speaker filter that is `playing` in the hot cache, in the whole house. The area of the satellite does not limit it, and a bare "stop" does the same. An area slot that names an area limits the call to the playing candidates in that area. An area slot that names a group player keeps the group rule of sub-phase 18.15b. With no playing candidate, Jarvis says "Nothing is playing." and makes no call. One call with all targets is enough: HA can call the entities of one call in any order, and a pause of a paused player changes nothing. The TV is not a candidate of the speaker filter. The other music controls keep the speaker of the area with the lowest entity ID. Jarvis stores no state for this (phase 25).
+44. **Shipped defaults and your settings.** `jarvis.toml` holds the shipped defaults, and an upgrade replaces it. `settings.toml` in the same folder holds only the keys that you, the settings form or the setup page set, and no upgrade writes it. Each load merges it over the defaults: tables merge key by key, and each other value replaces the default (sub-phase 27.2). Thus a new default reaches an upgraded host, and a key that you set stays. Your settings are configuration that you can edit by hand, so they stay in TOML and not in `jarvis.db`. Jarvis reads them before it opens the database, whose path `log.database` is itself a setting. The settings form already edits TOML with `toml_edit` and keeps your comments. The rule "runtime data in `jarvis.db`" is for the data that Jarvis makes, not for configuration. The tokens are in `jarvis.env` (decision 45).
+45. **Setup mode.** With no `ha.url`, `HA_TOKEN` or `OPENAI_API_KEY`, Jarvis starts in setup mode. It loads no model and serves only the setup page on `web.listen` (port 10701). Jarvis checks each value of the page against its service and saves nothing when a check fails. It writes the URLs into `settings.toml` and the tokens into `jarvis.env` with the mode 600, then exits with code 75 (sub-phase 27.5b). The systemd unit and the Docker start command read `jarvis.env` at each start, so Jarvis needs no parser for it. Three rules protect the page. It exists only in setup mode. It refuses each peer that is not on a local network: loopback, RFC 1918, link-local and IPv6 unique-local addresses. A save needs the setup code, which is `JARVIS_WEB_TOKEN`: the install script makes it and prints it only to the person who runs the script. The same token then goes into the add-on, so you copy one secret. Behind the port forwarding of Docker, the peer can be the bridge address, so the setup code is the rule that always holds.
+46. **One install script.** `install.sh` installs and upgrades with the same command (sub-phase 27.8). It extracts the release archive into `/opt/jarvis`, over the shipped files. The archive has no file of your settings or of the data, so they stay. The script runs the download recipes of the `justfile`, so it has no second list of models and sums. It gets Python 3.12 and `torch` through `uv`, and `--torch-backend auto` selects the CUDA or the CPU build. It builds the System One model as `just fixture-model` does, on the device of the host, so that Jarvis can start. After the setup, the first training run trains a model on the names of the house (sub-phase 27.6). It writes the systemd unit `jarvis`: the user `jarvis`, `WorkingDirectory` and `EnvironmentFile` in `/opt/jarvis`, `LD_LIBRARY_PATH` and `ORT_DYLIB_PATH` of the folder, `Restart=on-failure` and `RestartForceExitStatus=75`. One Linux archive serves the GPU and the CPU, because ONNX Runtime loads its CUDA provider only for `device = "cuda"`. The Docker image of a later sub-phase runs the same script at each start, on the volume `/opt/jarvis`. Thus a new image is an upgrade, and the image and the host have one install path.
+47. **fp16 models in a model release.** No download has the fp16 STT files (sub-phase 6.6c). They are the assets of the GitHub release `fp16-models`, which you make once from the converted files, with `NOTICE.md` of the NVIDIA Open Model License. The release is not "latest", and its tag does not start with `v`, so the release workflow does not run for it. Each file is less than the GitHub limit of 2 GiB for each asset. The largest, `parakeet-unified-encoder.fp16.weights`, has 1 218 545 664 bytes, and the eight files have about 2.5 GB. The release workflow does not convert them, because the conversion needs the fp32 exports (about 5 GB for each tag) and conversion code that the repository does not have. The SHA-256 sums of the `justfile` stay the check (sub-phase 27.7).
+48. **Versions and release notes.** Releases have semantic versions from 1.0.0. A release PR sets the version of `Cargo.toml` and of the add-on, and the tag `v<version>` must name it (sub-phase 27.1). The major version changes when an upgrade needs a step from you, for example a key of `settings.toml` that gets a new name. The minor version changes for a new capability or setting, and the patch version for each other change. The release notes are the titles and the summaries of the squash commits since the last tag, without the spec and release PRs. Each squash commit already has the summary of its PR (`02-rules.md` section 7.1, rule 9), so a `CHANGELOG.md` adds no data.
 
 ## 6. Latency Budget (System One)
 
@@ -286,7 +292,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `README.md` | — | Project overview, a table of the current capabilities and a quickstart. Each PR that adds or changes a capability or a setup step updates it. | — |
 | `docs/spec/*.md` | — | This specification. | — |
 | `docs/architecture.md` | — | The full architecture diagram. The pre-commit hook of the PR author writes it (sub-phase 0.11). | 0.9 |
-| `.gitignore` | — | Ignore `target/`, `models/`, `.venv/`, `jarvis.local.toml`, the data files, and the Python caches and coverage data (`__pycache__/`, `train/.coverage`). | 0.1 |
+| `.gitignore` | — | Ignore `target/`, `models/`, `.venv/`, `jarvis.local.toml`, `settings.toml`, `jarvis.env`, the data files, and the Python caches and coverage data (`__pycache__/`, `train/.coverage`). | 0.1 |
 | `rust-toolchain.toml` | — | The fixed Rust version and its components. The version is the one that the pinned Verus release requires (sub-phase 0.18). | 0.1 |
 | `Cargo.toml` | — | Workspace (`jarvis`, `xtask`), crates, lint levels and the Verus settings. | 0.1 |
 | `Cargo.lock` | — | Locked crate versions. | 0.1 |
@@ -296,7 +302,8 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `.github/workflows/ci.yml` | — | The required checks for each push and PR. | 0.1 |
 | `.github/pull_request_template.md` | — | The PR description template. | 0.5 |
 | `.github/actionlint.yaml` | — | The `actionlint` configuration: the label `gpu` of the self-hosted runner. | 0.13 |
-| `.github/workflows/release.yml` | — | Release binaries and the training image for each `v*` tag. | 0.14 |
+| `.github/workflows/release.yml` | — | Release binaries, `install.sh` and the training image for each `v*` tag, after the version check. | 0.14 |
+| `install.sh` | — | The install and upgrade script (decision 46). | 27.8 |
 | `xtask/Cargo.toml` | Tools | The `xtask` crate. | 0.1 |
 | `xtask/src/main.rs` | Tools | Command line: `complexity`, `pr-size`, `rules`, `diagram`, `merge`, `guard-push`. | 0.1 |
 | `xtask/src/gates.rs` | Tools | `#[cfg(test)]` only. Gate tests (real tools on fixtures) and structure tests (hook, `justfile`, workflows, PR template, tool versions, the file list of this section, the current diagram, the Verus attributes and the trusted code of the domain). | 0.1 |
@@ -307,7 +314,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `xtask/src/mermaid.rs` | Tools | Draws the module graph in Mermaid, with change colors. | 0.9 |
 | `xtask/src/merge.rs` | Tools | The merge rules, the merge command and the pre-push guard. | 0.15 |
 | `benches/domain.rs` | Test | Gungraun benchmarks with absolute instruction budgets. | 2.8c |
-| `jarvis.toml` | — | Runtime configuration. | 1.1 |
+| `jarvis.toml` | — | The shipped defaults of the configuration. An upgrade replaces it, and Jarvis never writes it (decision 44). | 1.1 |
 | `sherpa-cuda.config` | — | The CUDA provider options of the STT sessions: `arena_extend_strategy=kSameAsRequested`. | 6.6c |
 | `intents.toml` | — | Intent catalog with seed examples. | 3.2 |
 | `responses.toml` | — | The source response pools. You edit it. Jarvis reads it and does not write it. | 4.1 |
@@ -329,7 +336,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `quint/mirrors.qnt` | Model | Timer mirrors on the LED ring of the satellites. | 19.13 |
 | `quint/jarvis.qnt` | Model | The system model: the request lifecycle on two satellites. | 16.1 |
 | `quint/composed.qnt` | Model | The system model composed with the component models, and one wrapper module for each component model. | 16.3 |
-| `src/lib.rs` | Root | Module tree, `Config`, `SystemClock`, `LiveModels`, `App` (implements `Assistant` by delegation), `run`, the `dataset` and `clips` commands, `main`. | 0.1 |
+| `src/lib.rs` | Root | Module tree, `Config`, `SystemClock`, `LiveModels`, `App` (implements `Assistant` by delegation), `run`, setup mode and `Installer`, the `dataset` and `clips` commands, `main`. | 0.1 |
 | `src/main.rs` | Root | Binary entry point. `main` only calls `jarvis::main`. | 0.1 |
 | `src/ports.rs` | Ports | All port traits and their data types. | 2.1 |
 | `src/domain/contracts.rs` | Domain | Trusted Verus contracts and axioms for the `std` and domain crate functions that the domain calls. | 0.18 |
@@ -370,7 +377,9 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/adapters/web.rs` | Driving adapter | Web server of the Jarvis tab with token auth. It calls `Review` and `Control`. | 12.8 |
 | `src/adapters/review.html` | Driving adapter | The page of the Jarvis tab: review, status, settings and the clip sessions. `web.rs` embeds it with `include_str!`. | 12.9 |
 | `src/adapters/mqtt.rs` | Adapter | The status entity through MQTT discovery, a retained state and a last will. No port (section 1). | 12.9c |
-| `src/adapters/settings.rs` | Adapter | The settings form fields: read and edit of `jarvis.toml` with `toml_edit`, backup, trial start marker, confirm and rollback. | 12.9d |
+| `src/adapters/settings.rs` | Adapter | The settings form fields: read of the merged configuration and edit of `settings.toml` with `toml_edit`, backup, trial start marker, confirm and rollback, and the write of `jarvis.env`. | 12.9d |
+| `src/adapters/setup.rs` | Driving adapter | The server of the setup page in setup mode, with the check of the peer and of the setup code. It calls `Setup`. | 27.5 |
+| `src/adapters/setup.html` | Driving adapter | The setup page: a form with no script. `setup.rs` embeds it with `include_str!`. | 27.5 |
 | `src/adapters/process.rs` | Adapter | `Trainer` that runs `train/train.py` as a local process. | 13.7 |
 | `src/adapters/runpod.rs` | Adapter | `Trainer` with the RunPod REST API and network volume (fallback). | 13.8b |
 | `src/adapters/open_meteo.rs` | Adapter | `Plugin` `get_weather` with the Open-Meteo forecast API. | 17.3 |
@@ -386,25 +395,25 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/testing/fakes.rs` | Test | `#[cfg(test)]` only. A fake for each port, `FakeWyomingClient`, `speech(text)`, a training run on fakes. | 2.9 |
 | `src/testing/e2e.rs` | Test | `#[cfg(test)]` only. Pipeline harness and end-to-end latency tests. | 9.1 |
 
-Jarvis also writes these data files: `habits.json`, `voices.json`, `jarvis.db`, `generated.json`, `training.json`, `pools.json` (use counts and generated responses), `learned.toml` (learned intents), the plugin request files in the folder `learn.plugin_requests`, the model folders in `models/system-one/`, and `jarvis.toml.bak`, `jarvis.toml.trying` and `jarvis.toml.rollback` (the backup, the trial start marker and the rollback reason of the settings form, sub-phases 12.9f and 12.9i). They are not source files, and Git ignores them. Edit `learned.toml` only while Jarvis is stopped. `jarvis.local.toml` is the configuration of a machine other than the GPU host (section 9). Git ignores it too.
+Jarvis also writes these data files: `habits.json`, `voices.json`, `jarvis.db`, `generated.json`, `training.json`, `pools.json` (use counts and generated responses), `learned.toml` (learned intents), the plugin request files in the folder `learn.plugin_requests`, the model folders in `models/system-one/`, and `settings.toml.bak`, `settings.toml.trying` and `settings.toml.rollback` (the backup, the trial start marker and the rollback reason of the settings form, sub-phases 12.9f, 12.9i and 27.2b). `settings.toml` (your settings) and `jarvis.env` (the tokens) are your files (decisions 44 and 45). They are not source files, and Git ignores them. Edit `learned.toml` only while Jarvis is stopped. `jarvis.local.toml` is the configuration of a machine other than the GPU host (section 9). Git ignores it too.
 
 Unit tests are in a `#[cfg(test)] mod tests` block at the end of each source file. The conformance driver for a Quint model is in the test block of the module that it checks. Shared test code is in `src/testing/` only. The fake HA WebSocket server is in the test block of `src/adapters/ha.rs`. `src/testing/house.json` is a data file: tests embed it with `include_str!`, and the `dataset` command reads it from its `--house` path.
 
 ## 9. Configuration Files
 
-`jarvis.toml` is the configuration of the GPU host. Another machine copies it to `jarvis.local.toml`, sets `device = "cpu"`, names the int8 files, removes `second_pass_dir`, sets `early_commit_ms = 250`, and runs `jarvis serve jarvis.local.toml`. Git ignores `jarvis.local.toml`. Without a second pass, the transcript is the first-pass text. The value 250 ms comes from sub-phase 6.6c: with `vad_min_silence_ms = 100`, the VAD ended the segment and flushed the last word about 203 ms after the last voiced sample, so 250 ms let the flush finish before an early commit. The value needs a new measurement with the defaults of sub-phase 9.1b. A machine whose audio does not come from the satellites removes `input_gain`, so the gain is 1. Jarvis reads the secrets from fixed environment variables: `HA_TOKEN`, `OPENAI_API_KEY`, `JARVIS_WEB_TOKEN`, `PLEX_TOKEN` with `[plugins.plex]`, and `MQTT_USERNAME` and `MQTT_PASSWORD` with `[mqtt]` (sub-phase 26.6).
+`jarvis.toml` has the shipped defaults, for the GPU host. `settings.toml` beside it has your settings (decision 44). A CPU machine sets `device = "cpu"`, the int8 files, `second_pass_dir = ""` and `early_commit_ms = 250` in `settings.toml`. The install script writes these keys on a host with no GPU (sub-phase 27.8). Without a second pass, the transcript is the first-pass text. The value 250 ms comes from sub-phase 6.6c: with `vad_min_silence_ms = 100`, the VAD ended the segment and flushed the last word about 203 ms after the last voiced sample, so 250 ms let the flush finish before an early commit. The value needs a new measurement with the defaults of sub-phase 9.1b. A machine whose audio does not come from the satellites sets `input_gain = 1`. Jarvis reads the secrets from fixed environment variables: `HA_TOKEN`, `OPENAI_API_KEY`, `JARVIS_WEB_TOKEN`, `PLEX_TOKEN` with `[plugins.plex]`, and `MQTT_USERNAME` and `MQTT_PASSWORD` with `[mqtt]` (sub-phase 26.6).
 
 `jarvis.toml`:
 
 ```toml
 listen = "0.0.0.0:10700"
 device = "cuda"
+tv = ""  # the entity ID of the TV media player; empty: no TV (sub-phase 27.3)
 intents = "intents.toml"
 responses = "responses.toml"
 pools = "pools.json"
 
 [ha]
-url = "ws://homeassistant.local:8123/api/websocket"
 request_timeout_ms = 30000  # music_assistant.play_media answers after its search (sub-phase 18.7)
 announce_timeout_s = 60     # announce and ask: HA answers after the audio plays
 
@@ -453,9 +462,7 @@ timeout_ms = 5000
 [plugins.weather]
 url = "https://api.open-meteo.com/v1/forecast"
 
-# Optional. Without this section, Jarvis has no Plex plugin.
-[plugins.plex]
-url = "http://plex.local:32400"
+# Optional, in settings.toml: `[plugins.plex]` with `url`. Without it, Jarvis has no Plex plugin.
 
 [backfill]
 min_fresh = 3
@@ -516,8 +523,7 @@ check_interval_s = 3600
 responses = 10
 prefetch_lead_min = 5
 prefetch_services = ["calendar.get_events"]
-# Optional. Without it, Jarvis writes no plugin requests (sub-phase 14.13).
-plugin_requests = "plugin-requests"
+# Optional, in settings.toml: `plugin_requests`. Without it, Jarvis writes no plugin requests (sub-phase 14.13).
 
 [log]
 database = "jarvis.db"
@@ -528,9 +534,7 @@ correlate_s = 10
 [web]
 listen = "0.0.0.0:10701"
 
-# Optional. Without this section, Jarvis publishes no status entity.
-[mqtt]
-url = "mqtt://homeassistant.local:1883"
+# Optional, in settings.toml: `[mqtt]` with `url`. Without it, Jarvis publishes no status entity.
 
 [speaker]
 model = "models/wespeaker_en_voxceleb_CAM++.onnx"
@@ -546,7 +550,7 @@ max_samples = 20
 # Optional. The form of address of each person, for `{{ address }}` in responses.
 # The settings of the Jarvis tab set it.
 # [address]
-# "person.ali" = "Lady Lang"
+# "person.alex" = "Captain"
 ```
 
 Discovery (decision 23) finds the trackers and the satellite presence sensors. A tracker area sensor is a sensor on the tracker device whose state is an area name. A tracker distance sensor is a sensor on the tracker device with the unit `m`.
@@ -727,7 +731,7 @@ Training set file (the contract between Jarvis and `train/train.py`):
 | RunPod | RunPod serverless | GPU | — | Training fallback. |
 | HA host | Home Assistant OS with the Supervisor | — | — | Runs HA, the Jarvis add-on and the MQTT broker (Mosquitto add-on). |
 
-The GPU host runs Jarvis as the systemd unit `jarvis`: `jarvis serve jarvis.toml` in a checkout of the release tag. An environment file of the unit holds the secrets, `ORT_DYLIB_PATH`, which points to the `libonnxruntime` in the release folder, and `LD_LIBRARY_PATH`, which points to the release folder (sub-phase 6.1). Port 10700 (Wyoming) has no authentication, so the host firewall accepts it only from the HA host. Port 10701 (web) needs the token of `JARVIS_WEB_TOKEN`. The unit has `RestartForceExitStatus=75`: Jarvis exits with code 75 after a save of the settings form and after a failed or crashed first start with the new settings, and systemd then starts it again (sub-phases 12.9f and 12.9i). Other exit codes do not restart it, so the restarts do not loop.
+The GPU host runs Jarvis as the systemd unit `jarvis` of the install script: `jarvis serve jarvis.toml` in `/opt/jarvis` (decision 46). `jarvis.env` holds the tokens. The unit sets `ORT_DYLIB_PATH`, which points to the `libonnxruntime` in the folder, and `LD_LIBRARY_PATH`, which points to the folder (sub-phase 6.1). Port 10700 (Wyoming) has no authentication, so the host firewall accepts it only from the HA host. Port 10701 (web) needs the token of `JARVIS_WEB_TOKEN`. The unit has `RestartForceExitStatus=75`: Jarvis exits with code 75 after a save of the settings form and after a failed or crashed first start with the new settings, and systemd then starts it again (sub-phases 12.9f and 12.9i). Other exit codes do not restart it, so the restarts do not loop.
 
 VRAM budget of live Jarvis on the GPU host (6 GB). A local training run does not share the GPU with live Jarvis, so it has no row.
 
@@ -753,13 +757,13 @@ uv venv --python 3.12 .venv
 uv pip install ./train
 ```
 
-The fp16 STT files (sub-phase 6.6c) are not in a download. Copy them by hand, once, from the MacBook to the GPU host, with their license notice `NOTICE.md`. The NVIDIA Open Model License requires the notice on redistribution. The folder is outside the runner checkout, so a clean checkout does not remove it. Make the folder first, readable by the runner user and the `jarvis` unit.
+The fp16 STT files (sub-phase 6.6c) are in the model release `fp16-models` (decision 47), and `just gpu-models` downloads each missing file (sub-phase 27.7). Before that sub-phase, copy them by hand, once, from the MacBook to the GPU host, with their license notice `NOTICE.md`. The NVIDIA Open Model License requires the notice on redistribution. The folder is outside the runner checkout, so a clean checkout does not remove it. Make the folder first, readable by the runner user and the `jarvis` unit.
 
 ```sh
 scp <folder>/*.fp16.* <folder>/NOTICE.md <GPU host>:/opt/jarvis-models/fp16/
 ```
 
-The checkout of the `jarvis` unit runs `just models` and `just gpu-models` too. Thus its model folders in `models/` get the same files as the runner.
+The install script runs `just models` and `just gpu-models` too. Thus the model folders of `/opt/jarvis/models/` get the same files as the runner.
 
 ## 11. Reference House
 

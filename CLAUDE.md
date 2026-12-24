@@ -11,7 +11,7 @@ Voice-controlled home automation for Home Assistant, written in Rust. `docs/spec
 
 ## Workflow
 
-1. One sub-phase is one PR with one concern. Work in the order of the phase index. A spec PR (`Spec: <Title>`) changes only `docs/spec/` and `CLAUDE.md`. A fix PR (`Fix: <Title>`) fixes a defect or updates a dependency on `main`. Both have the base `main` (`02-rules.md` section 7.1).
+1. One sub-phase is one PR with one concern. Work in the order of the phase index. A spec PR (`Spec: <Title>`) changes only `docs/spec/` and `CLAUDE.md`. A fix PR (`Fix: <Title>`) fixes a defect or updates a dependency on `main`. A release PR (`Release: <version>`) changes only `Cargo.toml`, `Cargo.lock` and `addon/config.yaml`. All three have the base `main` (`02-rules.md` section 7.1).
 2. Start each sub-phase in a fresh context: a new session that reads only this file, `00-overview.md`, `01-architecture.md`, `02-rules.md`, that sub-phase's section, and the sections that its proofs, criteria and model cite.
 3. Each phase is one stack of GitHub native stacked PRs (`gh stack`), trunk `main`, one layer per sub-phase. After a change to a lower layer, run `gh stack rebase` and `gh stack push`.
 4. Before any code, write a test for every acceptance criterion: automated test (untagged), `[Bench]` instruction budget, `[GPU host]` `#[ignore]` test, or `[Quint]` model test or invariant. Name each test after its criterion ID (`ac_2_3_1_...`). Before the body of each domain function, write its Verus `requires` and `ensures` clauses from the proofs (`02-rules.md` section 5.1). Run the tests and `just verus`, and make sure they fail.
@@ -50,7 +50,7 @@ Voice-controlled home automation for Home Assistant, written in Rust. `docs/spec
 
 ## Code Rules
 
-- Rust stable, edition 2024. The other languages are Python, only in `train/`, the inline JavaScript of `src/adapters/review.html`, and the Jarvis add-on for Home Assistant: `repository.yaml` and the files of `addon/` (YAML, `Dockerfile`, `nginx` configuration, a start script of at most 10 lines, and a static page with no script). The add-on only proxies to Jarvis and has no Jarvis logic.
+- Rust stable, edition 2024. The other languages are Python, only in `train/`, the inline JavaScript of `src/adapters/review.html`, and the Jarvis add-on for Home Assistant: `repository.yaml` and the files of `addon/` (YAML, `Dockerfile`, `nginx` configuration, a start script of at most 10 lines, and a static page with no script), and the POSIX `sh` script `install.sh`. The add-on only proxies to Jarvis and has no Jarvis logic.
 - Do not repeat code. Move shared code into one function.
 - Use a crate or a tool when one gives the function. Do not write your own version.
 - As few files as possible. A file has 500 lines or fewer where possible.
