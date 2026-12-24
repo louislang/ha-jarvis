@@ -46,7 +46,7 @@ Tags on acceptance criteria:
 - `[GPU host]`: an automated test that runs on the GPU host in the `gpu-test` job.
 - `[Quint]`: a check that `just quint` does.
 
-A sub-phase can also have a **Field log**: steps on real hardware or accounts (satellites, phones, RunPod, GitHub settings). Field log steps are not tests and gate nothing. A phase can end with a field log section.
+A sub-phase can also have a **Field log**: steps on real hardware or accounts (satellites, phones, GitHub settings). Field log steps are not tests and gate nothing. A phase can end with a field log section.
 
 ### 0.3 Technical Names
 
@@ -106,10 +106,9 @@ A sub-phase can also have a **Field log**: steps on real hardware or accounts (s
 | Correction | The intent that Jarvis should have selected. You give it with a bad action mark. |
 | Training set | All labeled examples for the System One model. |
 | Held-out set | The examples that Jarvis uses only to measure accuracy. Training never uses them. |
-| Training run | One fine-tune of the System One model, on the GPU host or on RunPod. |
+| Training run | One fine-tune of the System One model on the GPU host. |
 | Change | One event that counts toward the next automatic training run: a new action mark or a new active learned intent. A release that changes the intents of the model in use starts a run without changes (sub-phase 13.15). |
 | Fixture model | A System One model that `just fixture-model` trains on the CPU from the seed examples. |
-| RunPod | The GPU cloud that runs a training run when local training fails. |
 | ONNX | The model file format. ONNX Runtime runs the models. |
 | GPU host | The Linux x86-64 machine with an NVIDIA RTX 2060 (6 GB VRAM) that runs Jarvis. |
 | Test machine | The Intel MacBook Pro. It runs Jarvis on the CPU for tests. |
@@ -146,8 +145,8 @@ A sub-phase can also have a **Field log**: steps on real hardware or accounts (s
 | G13 | When Jarvis does not understand, or needs more data, it asks the user. It continues to ask until the request is clear, the user cancels, or the turn limit occurs. |
 | G14 | Jarvis clusters frequent requests that System Two answers, not only `unknown` requests. For each cluster, System Two writes a new intent, so System One handles these requests after the next training run. Jarvis adds it automatically, except an intent that calls an HA service. That intent waits for your approval. When the requests of a cluster need remote data that no plugin gives, Jarvis writes one plugin request file into a local folder instead, and Claude writes the plugin and its intent in a normal PR. |
 | G15 | Jarvis logs each request with its audio (for the last `audio_days` days), the action and the response. You can mark the action as good or bad, with an optional correction. Marks are labeled training data for the next training run of System One (phase 13). No mark changes a decision or a response before that run. |
-| G16 | Marks and learned intents become training data. Jarvis starts a training run after `train.min_changes` changes, or when you ask by voice. The run uses the GPU host first and RunPod when local training fails. During a local run, Jarvis mutes the satellites and pauses: it does not answer, and the run gets the full GPU. The new model replaces the old model only when its held-out accuracy is at most `train.margin` lower, or when it has an intent that the old model does not have. A release that changes the intents of `intents.toml` starts a run by itself. |
-| G17 | The repository is on GitHub. The pre-commit hook and CI run the required checks. `just merge` merges a PR only when they all pass. A `v*` tag publishes release binaries for Linux x86-64 and macOS x86-64 (Intel), and the training image. |
+| G16 | Marks and learned intents become training data. Jarvis starts a training run after `train.min_changes` changes, or when you ask by voice. The run uses the GPU host. During a local run, Jarvis mutes the satellites and pauses: it does not answer, and the run gets the full GPU. The new model replaces the old model only when its held-out accuracy is at most `train.margin` lower, or when it has an intent that the old model does not have. A release that changes the intents of `intents.toml` starts a run by itself. |
+| G17 | The repository is on GitHub. The pre-commit hook and CI run the required checks. `just merge` merges a PR only when they all pass. A `v*` tag publishes release binaries for Linux x86-64 and macOS x86-64 (Intel). |
 | G18 | On the GPU host, STT, the System One model, TTS and voice identification run on the GPU. Other machines run the same code on the CPU. |
 | G19 | Each stateful part of Jarvis with concurrency or a life cycle (the parts in `01-architecture.md` section 13) has a Quint model with named invariants. CI checks each model, and conformance tests replay its traces against the Rust code. A system model composes the parts of the request life cycle. Simple stores (use counts, the correlation buffer, interaction updates, voice profiles, habit storage) have unit tests instead. A model check to a step bound is bounded evidence, not a proof for all executions. |
 | G20 | CI draws the module graph as a Mermaid diagram. On a PR, new modules are green, updated modules are orange and deleted modules are red. Each PR commits the full diagram in `docs/architecture.md`. The pre-commit hook writes it, and CI fails when it is stale. |
@@ -233,5 +232,5 @@ Each line is one PR. The work order follows the rows of this table, not the phas
 | [23 Wake Word Carson](phase-23.md) | 23.1 Clip store · 23.1b Clip sessions · 23.2 Clip prompts · 23.3 Clip tab · 23.4 Clip export |
 | [24 Perceived Latency](phase-24.md) | 24.1 Input gain |
 | [25 Stop All Music](phase-25.md) | 25.1 Playing speakers · 25.2 Pause all music |
-| [26 Simplification](phase-26.md) | 26.1 No person variable · 26.2 One catalog lookup · 26.3 One saved row port · 26.4 Discovered speakers only · 26.5 Commands on the playing speakers · 26.6 Fixed configuration names |
+| [26 Simplification](phase-26.md) | 26.1 No person variable · 26.2 One catalog lookup · 26.3 One saved row port · 26.4 Discovered speakers only · 26.5 Commands on the playing speakers · 26.6 Fixed configuration names · 26.7 No RunPod wiring · 26.8 No training fallback · 26.9 No RunPod adapter tests · 26.10 No RunPod adapter · 26.11 No training image · 26.12 Supertonic test voices |
 | [27 Product 1.0](phase-27.md) | 27.1 Version and release notes · 27.2 User settings file · 27.2b Settings form in the user file · 27.3 Neutral defaults · 27.4 Service checks · 27.5 Setup page · 27.5b Setup mode · 27.6 First training run · 27.7 fp16 model download · 27.8 Install script |
