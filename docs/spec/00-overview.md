@@ -16,7 +16,7 @@ This specification uses ASD-STE100 Simplified Technical English (STE).
 | `00-overview.md` | This file: the specification format, technical names, goals, examples and the phase index. |
 | `01-architecture.md` | Layers, ports, the System One model, decisions, latency budget, crates, files, configuration, machines, the reference house and the change map. |
 | `02-rules.md` | Code rules, Python rules, test rules, Quint rules, proof rules, PR rules and the required checks. |
-| `phase-00.md` to `phase-25.md` | One file for each phase. |
+| `phase-00.md` to `phase-26.md` | One file for each phase. |
 
 `CLAUDE.md` at the repository root holds the working rules for code changes. It must agree with `02-rules.md`.
 
@@ -167,35 +167,32 @@ A sub-phase can also have a **Field log**: steps on real hardware or accounts (s
 - Turn the air down.
 - Play music. Pause music.
 
-### 1.2 Example Person-Specific Request
-
-
-### 1.3 Example Request Habits
+### 1.2 Example Request Habits
 
 - On weekdays between 08:00 and 09:00, you ask "What's the traffic like today?". System Two answers slowly, or it cannot answer without a data source. After a few mornings, Jarvis notices the repeated request. When no plugin gives the data, Jarvis asks Claude for a new plugin (phase 14). When the new plugin is released, Jarvis knows the usual time: weekdays at 08:00. At about 07:55, Jarvis gets the traffic data and prepares the reply. It refreshes the reply until 09:00. At 08:10, the request gets System One speed.
 - On weekends, the house asks "What is the weather like?" at about 09:00. At 08:55, Jarvis gets the forecast and prepares the reply.
 - You ask for the traffic on two mornings only. That is not a request habit, so Jarvis prepares nothing.
 - The living room lights turn on at 18:00. That is a device schedule, not a request habit. A native HA automation does it.
 
-### 1.4 Example Dialogs
+### 1.3 Example Dialogs
 
 - User: "Turn on the lights." (The satellite has no area.) Jarvis: "Which room?" User: "The kitchen." Jarvis: "Turning on the kitchen lights."
 - User: "Plan dinner for tonight." Jarvis: "Let me look into that." Then System Two asks: "How many people?" User: "Four." Jarvis announces the answer.
 
-### 1.5 Example Learned Intents
+### 1.4 Example Learned Intents
 
 - Users often say "Tell me a joke". The model gives `unknown`, so System Two answers. Jarvis clusters these requests. System Two proposes `tell_joke`, a static intent with 10 jokes. It has no service, so Jarvis adds it automatically. After the next training run, "Tell me a joke" gets System One speed.
 - Users often ask "What is playing on the living room TV?". System One guesses a wrong intent and cannot act, so System Two answers. Jarvis clusters these requests, and System Two proposes a new intent. After the next training run, System One answers it.
 - Users often say "Good night". System Two proposes `good_night` with the service `scene.turn_on`. It calls an HA service, so it waits for your approval in the Jarvis tab.
 - Users often ask "What is on the family calendar today?" at about 07:00 on weekdays. System Two answers with `calendar.get_events` and proposes a prefetch intent. At 06:55 Jarvis gets the answer. At 07:00 the answer is ready.
 
-### 1.6 Example Training Triggers
+### 1.5 Example Training Triggers
 
 - You mark the action of 18 interactions, and Jarvis adds 2 learned intents. That is 20 changes. With `train.min_changes = 20`, Jarvis starts a training run.
 - You say "Start training." Jarvis starts a training run now, with any number of changes.
 - A release changes the seed examples of `intents.toml`. At the first check after the start, Jarvis starts a training run with no changes.
 
-### 1.7 Non-Goals
+### 1.6 Non-Goals
 
 - Wake word detection and wake word training. The satellite detects the wake word with microWakeWord. The trainer runs outside Jarvis, and Jarvis only records the clips for it (phase 23).
 - Custom satellite firmware. The wake word change of phase 23 is a change of the configuration of the stock firmware.
@@ -235,3 +232,4 @@ Each line is one PR. The work order follows the rows of this table, not the phas
 | [23 Wake Word Carson](phase-23.md) | 23.1 Clip store · 23.1b Clip sessions · 23.2 Clip prompts · 23.3 Clip tab · 23.4 Clip export |
 | [24 Perceived Latency](phase-24.md) | 24.1 Input gain |
 | [25 Stop All Music](phase-25.md) | 25.1 Playing speakers · 25.2 Pause all music |
+| [26 Simplification](phase-26.md) | 26.1 No person variable · 26.2 One catalog lookup · 26.3 One saved row port · 26.4 Discovered speakers only · 26.5 Commands on the playing speakers · 26.6 Fixed configuration names |
