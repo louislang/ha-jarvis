@@ -1227,8 +1227,6 @@ pub(crate) fn speakers(voices: Arc<FakeVoiceProfiles>) -> Arc<Speakers> {
     Arc::new(Speakers {
         voices,
         config: config.speaker,
-        people: Vec::new(),
-        satellites: Vec::new(),
         addresses: config.address,
     })
 }

@@ -26,26 +26,6 @@ pub struct Tracker {
     pub distance_sensor: EntityId,
 }
 
-/// A `[[people]]` entry: the trackers that replace discovery for one person.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct PersonTrackers {
-    /// The `person` entity.
-    pub person: EntityId,
-    /// The trackers that replace discovery.
-    pub trackers: Vec<Tracker>,
-}
-
-/// A `[[satellites]]` entry: the presence sensors that replace discovery for one satellite.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct Satellite {
-    /// The `assist_satellite` entity.
-    pub satellite: EntityId,
-    /// The presence sensors that replace discovery.
-    pub presence: Vec<EntityId>,
-}
-
 /// A person of the house: a `person` entity of HA.
 #[verus_verify]
 #[derive(Clone, Debug, PartialEq)]
@@ -105,23 +85,14 @@ pub struct PersonSignals {
     pub voice: f32,
 }
 
-/// The trackers of `person`: `configured` when set, else the area and distance sensors of each
-/// device in the `device_trackers` attribute of the `person` entity.
+/// The trackers of `person`: the area and distance sensors of each device in the
+/// `device_trackers` attribute of the `person` entity.
 #[verus_spec(found =>
     ensures
-        configured matches Some(set) ==> found == set,
-        configured is None ==> forall|position: int| 0 <= position < found@.len()
-            ==> #[trigger] tracked(*cache, found@[position]),
+        forall|position: int| 0 <= position < found@.len() ==> #[trigger] tracked(*cache, found@[position]),
 )]
 #[must_use]
-pub fn trackers(
-    cache: &StateCache,
-    person: &EntityId,
-    configured: Option<Vec<Tracker>>,
-) -> Vec<Tracker> {
-    if let Some(set) = configured {
-        return set;
-    }
+pub fn trackers(cache: &StateCache, person: &EntityId) -> Vec<Tracker> {
     let mut found = Vec::new();
     let Some(devices) = device_trackers(cache, person.0.as_str()) else {
         return found;
@@ -245,22 +216,14 @@ fn is_distance_sensor(cache: &StateCache, entity: &Entity, device: &str) -> bool
                 if unit.as_str() == Some("m")))
 }
 
-/// The presence sensors of the satellite device `device`: `configured` when set, else its
-/// `binary_sensor` entities with the device class `occupancy`, `presence` or `motion`.
+/// The presence sensors of the satellite device `device`: its `binary_sensor` entities with the
+/// device class `occupancy`, `presence` or `motion`.
 #[verus_spec(found =>
     ensures
-        configured matches Some(set) ==> found == set,
-        configured is None ==> presence_list(*cache, device@, found@, cache.entities@.len() as int),
+        presence_list(*cache, device@, found@, cache.entities@.len() as int),
 )]
 #[must_use]
-pub fn presence_sensors(
-    cache: &StateCache,
-    device: &str,
-    configured: Option<Vec<EntityId>>,
-) -> Vec<EntityId> {
-    if let Some(set) = configured {
-        return set;
-    }
+pub fn presence_sensors(cache: &StateCache, device: &str) -> Vec<EntityId> {
     let mut found = Vec::new();
     let mut index = 0;
     #[cfg_attr(verus_only, verus_spec(
@@ -388,19 +351,14 @@ fn has_state(cache: &StateCache, id: &EntityId, value: &str) -> bool {
 }
 
 /// Whether the room of the satellite device `device` is occupied: `None` without a presence
-/// sensor, else true when one presence sensor is `on`. `configured` is as in `presence_sensors`.
+/// sensor, else true when one presence sensor is `on`.
 #[verus_spec(found =>
     ensures
-        configured matches Some(set) ==> occupancy(*cache, set@, found),
-        configured is None ==> sensed(*cache, device@, found),
+        sensed(*cache, device@, found),
 )]
 #[must_use]
-pub fn occupied(
-    cache: &StateCache,
-    device: &str,
-    configured: Option<Vec<EntityId>>,
-) -> Option<bool> {
-    let sensors = presence_sensors(cache, device, configured);
+pub fn occupied(cache: &StateCache, device: &str) -> Option<bool> {
+    let sensors = presence_sensors(cache, device);
     let mut on = false;
     let mut index = 0;
     #[cfg_attr(verus_only, verus_spec(
@@ -421,41 +379,30 @@ pub fn occupied(
 }
 
 /// The discovery report: one line for each `assist_satellite` entity of `cache` with its presence
-/// sensors, then one line for each person with their trackers. `overrides` and `satellites`
-/// replace discovery.
+/// sensors, then one line for each person with their trackers.
 #[verus_verify]
 #[must_use]
-pub fn discovery_report(
-    cache: &StateCache,
-    overrides: &[PersonTrackers],
-    satellites: &[Satellite],
-) -> Vec<String> {
+pub fn discovery_report(cache: &StateCache) -> Vec<String> {
     let mut report = Vec::new();
     for entity in cache.entities.iter() {
         if StateCache::in_domain(entity.entity_id.0.as_str(), "assist_satellite") {
-            report.push(satellite_line(cache, entity, satellites));
+            report.push(satellite_line(cache, entity));
         }
     }
     let everyone = people(cache);
     for person in &everyone {
-        report.push(person_line(cache, &person.entity, overrides));
+        report.push(person_line(cache, &person.entity));
     }
     report
 }
 
 /// The ID of the satellite `entity`, `:` and its presence sensors.
 #[verus_verify]
-fn satellite_line(cache: &StateCache, entity: &Entity, satellites: &[Satellite]) -> String {
+fn satellite_line(cache: &StateCache, entity: &Entity) -> String {
     let mut line = entity.entity_id.0.clone();
     line.push(':');
-    for entry in satellites {
-        if entry.satellite.0.as_str() == entity.entity_id.0.as_str() {
-            push_ids(&mut line, &entry.presence);
-            return line;
-        }
-    }
     if let Some(device) = &entity.device_id {
-        push_ids(&mut line, &presence_sensors(cache, device.as_str(), None));
+        push_ids(&mut line, &presence_sensors(cache, device.as_str()));
     }
     line
 }
@@ -469,20 +416,12 @@ fn push_ids(line: &mut String, ids: &[EntityId]) {
     }
 }
 
-/// `person`, `:` and its trackers: the override when it has one, else the discovered ones with
-/// each device tracker without both sensors as `(untracked)`.
+/// `person`, `:` and its trackers, with each device tracker without both sensors as
+/// `(untracked)`.
 #[verus_verify]
-fn person_line(cache: &StateCache, person: &EntityId, overrides: &[PersonTrackers]) -> String {
+fn person_line(cache: &StateCache, person: &EntityId) -> String {
     let mut line = person.0.clone();
     line.push(':');
-    for entry in overrides {
-        if entry.person.0.as_str() == person.0.as_str() {
-            for tracker in &entry.trackers {
-                push_tracker(&mut line, tracker);
-            }
-            return line;
-        }
-    }
     let Some(listed) = device_trackers(cache, person.0.as_str()) else {
         return line;
     };
@@ -582,9 +521,8 @@ fn distance_in(cache: &StateCache, tracker: &Tracker, area: &AreaId) -> Option<f
     }
 }
 
-/// The signals of a request at the satellite device `device` in `area`: presence, the occupancy
-/// from the presence sensors `presence`, and the proximity with the trackers of `overrides` and
-/// the similarity in `voice` of each person.
+/// The signals of a request at the satellite device `device` in `area`: presence, occupancy, and
+/// the proximity and the similarity in `voice` of each person.
 #[verus_spec(found =>
     ensures
         exists|everyone: Seq<Person>| #[trigger] people_in(*cache, everyone, None)
@@ -593,15 +531,13 @@ fn distance_in(cache: &StateCache, tracker: &Tracker, area: &AreaId) -> Option<f
             && !settled(*cache, (#[trigger] found.people@[index]).entity.0@) ==> found.home is None,
         found.home matches Some(ids) ==> at_home(*cache, ids@),
         forall|index: int| 0 <= index < found.people@.len()
-            ==> reads(*cache, overrides@, area, voice, #[trigger] found.people@[index]),
+            ==> reads(*cache, area, voice, #[trigger] found.people@[index]),
 )]
 #[must_use]
 pub fn signals(
     cache: &StateCache,
     device: &str,
     area: Option<&AreaId>,
-    overrides: &[PersonTrackers],
-    presence: Option<Vec<EntityId>>,
     voice: Option<&BTreeMap<String, f32>>,
 ) -> Signals {
     let everyone = people(cache);
@@ -611,8 +547,8 @@ pub fn signals(
         } else {
             None
         },
-        people: each_person(cache, &everyone, area, overrides, voice),
-        occupied: occupied(cache, device, presence),
+        people: each_person(cache, &everyone, area, voice),
+        occupied: occupied(cache, device),
     }
 }
 
@@ -647,14 +583,13 @@ fn known(cache: &StateCache, everyone: &[Person]) -> bool {
         entity_ids(everyone@) == each@.map_values(|signal: PersonSignals| signal.entity.0@),
         each@.len() == everyone@.len(),
         forall|index: int| 0 <= index < each@.len()
-            ==> reads(*cache, overrides@, area, voice, #[trigger] each@[index])
+            ==> reads(*cache, area, voice, #[trigger] each@[index])
             && each@[index].entity.0@ == everyone@[index].entity.0@,
 )]
 fn each_person(
     cache: &StateCache,
     everyone: &[Person],
     area: Option<&AreaId>,
-    overrides: &[PersonTrackers],
     voice: Option<&BTreeMap<String, f32>>,
 ) -> Vec<PersonSignals> {
     let mut each: Vec<PersonSignals> = Vec::new();
@@ -666,17 +601,11 @@ fn each_person(
             forall|position: int| 0 <= position < index ==> (#[trigger] each@[position]).entity.0@
                 == everyone@[position].entity.0@,
             forall|position: int| 0 <= position < index
-                ==> reads(*cache, overrides@, area, voice, #[trigger] each@[position]),
+                ==> reads(*cache, area, voice, #[trigger] each@[position]),
         decreases everyone@.len() - index,
     ))]
     while index < everyone.len() {
-        each.push(person_signals(
-            cache,
-            &everyone[index].entity,
-            area,
-            overrides,
-            voice,
-        ));
+        each.push(person_signals(cache, &everyone[index].entity, area, voice));
         index += 1;
     }
     proof! {
@@ -685,23 +614,21 @@ fn each_person(
     each
 }
 
-/// The proximity in `area` with the trackers of `overrides` and the similarity in `voice` of
-/// `person`.
+/// The proximity in `area` and the similarity in `voice` of `person`.
 #[verus_spec(found =>
     ensures
         found.entity.0@ == person.0@,
-        reads(*cache, overrides@, area, voice, found),
+        reads(*cache, area, voice, found),
 )]
 fn person_signals(
     cache: &StateCache,
     person: &EntityId,
     area: Option<&AreaId>,
-    overrides: &[PersonTrackers],
     voice: Option<&BTreeMap<String, f32>>,
 ) -> PersonSignals {
     PersonSignals {
         entity: EntityId(person.0.clone()),
-        proximity: closeness(cache, person, area, overrides),
+        proximity: closeness(cache, person, area),
         voice: similarity(voice, person),
     }
 }
@@ -988,55 +915,16 @@ fn entities(found: &[Person]) -> Vec<EntityId> {
     ids
 }
 
-/// The proximity of `person` in `area` with the trackers of its entry in `overrides`, else with
-/// the discovered trackers. 0 without an area.
+/// The proximity of `person` in `area` with its trackers. 0 without an area.
 #[verus_spec(found =>
     ensures
-        near(*cache, overrides@, person.0@, area, found),
+        near(*cache, area, found),
 )]
-fn closeness(
-    cache: &StateCache,
-    person: &EntityId,
-    area: Option<&AreaId>,
-    overrides: &[PersonTrackers],
-) -> f64 {
+fn closeness(cache: &StateCache, person: &EntityId, area: Option<&AreaId>) -> f64 {
     let Some(area) = area else {
         return 0.0;
     };
-    match entry_of(overrides, person) {
-        Some(entry) => proximity(cache, &entry.trackers, area),
-        None => proximity(cache, &trackers(cache, person, None), area),
-    }
-}
-
-/// The entry of `person` in `overrides`.
-#[verus_spec(found =>
-    ensures
-        found matches Some(entry) ==> overrides@.contains(*entry) && entry.person.0@ == person.0@,
-        found is None ==> unlisted(overrides@, person.0@),
-)]
-fn entry_of<'entries>(
-    overrides: &'entries [PersonTrackers],
-    person: &EntityId,
-) -> Option<&'entries PersonTrackers> {
-    let mut index = 0;
-    #[cfg_attr(verus_only, verus_spec(
-        invariant
-            index <= overrides@.len(),
-            forall|position: int| 0 <= position < index
-                ==> (#[trigger] overrides@[position]).person.0@ != person.0@,
-        decreases overrides@.len() - index,
-    ))]
-    while index < overrides.len() {
-        if overrides[index].person.0.as_str() == person.0.as_str() {
-            proof! {
-                assert(overrides@.contains(overrides@[index as int]));
-            }
-            return Some(&overrides[index]);
-        }
-        index += 1;
-    }
-    None
+    proximity(cache, &trackers(cache, person), area)
 }
 
 /// The similarity of `person` in `voice`, or 0.
@@ -1301,33 +1189,24 @@ pub open spec fn at_home(cache: StateCache, ids: Seq<EntityId>) -> bool {
     exists|found: Seq<Person>| #[trigger] people_in(cache, found, Some("home"@)) && texts(ids) == entity_ids(found)
 }
 
-/// True when no entry of `overrides` is of `person`.
-pub open spec fn unlisted(overrides: Seq<PersonTrackers>, person: Seq<char>) -> bool {
-    forall|index: int| 0 <= index < overrides.len() ==> (#[trigger] overrides[index]).person.0@ != person
+/// True when `trackers` are discovered trackers.
+pub open spec fn trackers_of(cache: StateCache, trackers: Seq<Tracker>) -> bool {
+    forall|position: int| 0 <= position < trackers.len() ==> #[trigger] tracked(cache, trackers[position])
 }
 
-/// True when `trackers` are the trackers of an entry of `person` in `overrides`, or, without such
-/// an entry, discovered trackers.
-pub open spec fn trackers_of(cache: StateCache, overrides: Seq<PersonTrackers>, person: Seq<char>, trackers: Seq<Tracker>) -> bool {
-    ||| exists|entry: PersonTrackers| #[trigger] overrides.contains(entry) && entry.person.0@ == person
-        && entry.trackers@ == trackers
-    ||| unlisted(overrides, person) && forall|position: int| 0 <= position < trackers.len()
-        ==> #[trigger] tracked(cache, trackers[position])
-}
-
-/// True when `found` is the proximity in `area` of the trackers of `person`, or 0 without an area.
-pub open spec fn near(cache: StateCache, overrides: Seq<PersonTrackers>, person: Seq<char>, area: Option<&AreaId>, found: f64) -> bool {
+/// True when `found` is the proximity in `area` of discovered trackers, or 0 without an area.
+pub open spec fn near(cache: StateCache, area: Option<&AreaId>, found: f64) -> bool {
     match area {
         Some(area) => exists|trackers: Seq<Tracker>| #[trigger] proximate(cache, trackers, *area, found)
-            && trackers_of(cache, overrides, person, trackers),
+            && trackers_of(cache, trackers),
         None => found == 0.0f64,
     }
 }
 
-/// True when `signal` has the proximity in `area` of the trackers of its person and the similarity
-/// in `voice` of its person.
-pub open spec fn reads(cache: StateCache, overrides: Seq<PersonTrackers>, area: Option<&AreaId>, voice: Option<&BTreeMap<String, f32>>, signal: PersonSignals) -> bool {
-    &&& near(cache, overrides, signal.entity.0@, area, signal.proximity)
+/// True when `signal` has the proximity in `area` of discovered trackers and the similarity in
+/// `voice` of its person.
+pub open spec fn reads(cache: StateCache, area: Option<&AreaId>, voice: Option<&BTreeMap<String, f32>>, signal: PersonSignals) -> bool {
+    &&& near(cache, area, signal.proximity)
     &&& signal.voice == heard(voice, signal.entity.0@)
 }
 
@@ -1453,8 +1332,8 @@ mod tests {
     }
 
     /// The trackers of `person.alex` when the watch has an area sensor in the Office, a battery
-    /// sensor and the distance sensor `distance`, and `configured` is the override.
-    fn alex(distance: &str, configured: Option<Vec<Tracker>>) -> Vec<Tracker> {
+    /// sensor and the distance sensor `distance`.
+    fn alex(distance: &str) -> Vec<Tracker> {
         let mut snapshot = house();
         let listed = json!({ "device_trackers": ["device_tracker.alex_watch"] });
         add(&mut snapshot, "person.alex", "alex", "home", listed);
@@ -1471,12 +1350,11 @@ mod tests {
         for (entity_id, value, attributes) in watch {
             add(&mut snapshot, entity_id, "watch", value, attributes);
         }
-        trackers(&StateCache::load(snapshot), &id("person.alex"), configured)
+        trackers(&StateCache::load(snapshot), &id("person.alex"))
     }
 
-    /// The presence sensors of the Office satellite when `ADDED` has the device class `class`, and
-    /// `configured` is the override.
-    fn office(class: &str, configured: Option<Vec<EntityId>>) -> Vec<EntityId> {
+    /// The presence sensors of the Office satellite when `ADDED` has the device class `class`.
+    fn office(class: &str) -> Vec<EntityId> {
         let mut snapshot = house();
         add(
             &mut snapshot,
@@ -1485,7 +1363,7 @@ mod tests {
             "on",
             json!({ "device_class": class }),
         );
-        presence_sensors(&StateCache::load(snapshot), OFFICE, configured)
+        presence_sensors(&StateCache::load(snapshot), OFFICE)
     }
 
     /// The tracker with the sensors `area` and `distance`.
@@ -1500,32 +1378,21 @@ mod tests {
     #[test]
     fn ac_15_1_1_trackers_from_the_person_device_trackers() {
         let expected = tracker("sensor.alex_watch_area", "sensor.alex_watch_distance");
-        assert_eq!(alex("sensor.alex_watch_distance", None), [expected]);
+        assert_eq!(alex("sensor.alex_watch_distance"), [expected]);
     }
 
     /// AC-15.1-2.
     #[test]
     fn ac_15_1_2_sensor_in_meters_is_the_distance() {
-        let found = alex("sensor.alex_watch_nearest", None);
+        let found = alex("sensor.alex_watch_nearest");
         let distances: Vec<&EntityId> = found.iter().map(|found| &found.distance_sensor).collect();
         assert_eq!(distances, [&id("sensor.alex_watch_nearest")]);
-    }
-
-    /// AC-15.1-3.
-    #[test]
-    fn ac_15_1_3_configured_trackers_replace_discovery() {
-        let configured = vec![tracker(
-            "sensor.alex_phone_area",
-            "sensor.alex_phone_distance",
-        )];
-        let found = alex("sensor.alex_watch_distance", Some(configured.clone()));
-        assert_eq!(found, configured);
     }
 
     /// AC-15.1b-1.
     #[test]
     fn ac_15_1b_1_occupancy_sensor_is_a_presence_sensor() {
-        assert_eq!(office("occupancy", None), [id(ADDED)]);
+        assert_eq!(office("occupancy"), [id(ADDED)]);
     }
 
     /// AC-15.1b-2.
@@ -1537,14 +1404,7 @@ mod tests {
                 .device_class("binary_sensor.office_presence")
                 .is_none()
         );
-        assert_eq!(office("motion", None), [id(ADDED)]);
-    }
-
-    /// AC-15.1b-3.
-    #[test]
-    fn ac_15_1b_3_configured_presence_replaces_discovery() {
-        let configured = vec![id("binary_sensor.office_presence")];
-        assert_eq!(office("occupancy", Some(configured.clone())), configured);
+        assert_eq!(office("motion"), [id(ADDED)]);
     }
 
     /// The house with the `person` entities of `persons` (entity ID, state and attributes)
@@ -1607,9 +1467,7 @@ mod tests {
     #[test]
     fn ac_15_2_2_no_presence_sensor_gives_no_occupancy() {
         let house = StateCache::load(house());
-        assert_eq!(occupied(&house, OFFICE, None), None);
-        let configured = vec![id("binary_sensor.office_presence")];
-        assert_eq!(occupied(&house, OFFICE, Some(configured)), Some(true));
+        assert_eq!(occupied(&house, OFFICE), None);
     }
 
     /// Gives `person` in `snapshot` the watch `device_tracker.watch`, whose area sensor shows
@@ -1637,22 +1495,14 @@ mod tests {
         let occupancy = json!({ "device_class": "occupancy" });
         add(&mut snapshot, ADDED, OFFICE, "on", occupancy);
         watch(&mut snapshot, "person.ali", "Office");
-        let overrides = [PersonTrackers {
-            person: id("person.louis"),
-            trackers: vec![tracker("sensor.louis_area", "sensor.louis_distance")],
-        }];
-        let satellites = [Satellite {
-            satellite: id("assist_satellite.carson_bedroom"),
-            presence: vec![id("binary_sensor.bedroom_presence")],
-        }];
-        let report = discovery_report(&StateCache::load(snapshot), &overrides, &satellites);
+        let report = discovery_report(&StateCache::load(snapshot));
         let expected = [
-            "assist_satellite.carson_bedroom: binary_sensor.bedroom_presence",
+            "assist_satellite.carson_bedroom:",
             "assist_satellite.carson_kitchen:",
             "assist_satellite.carson_living_room:",
             "assist_satellite.carson_office: binary_sensor.office_satellite",
             "person.ali: sensor.watch_area/sensor.watch_distance",
-            "person.louis: sensor.louis_area/sensor.louis_distance",
+            "person.louis:",
         ];
         assert_eq!(report, expected);
     }
@@ -1662,7 +1512,7 @@ mod tests {
     fn ac_15_2b_2_report_names_a_device_tracker_without_an_area() {
         let mut snapshot = house();
         watch(&mut snapshot, "person.ali", "not_home");
-        let report = discovery_report(&StateCache::load(snapshot), &[], &[]);
+        let report = discovery_report(&StateCache::load(snapshot));
         let line = "person.ali: device_tracker.watch(untracked)".to_owned();
         assert!(report.contains(&line), "report {report:?} without {line}");
     }
@@ -1756,7 +1606,7 @@ mod tests {
         watch(&mut snapshot, "person.alex", "Office");
         let office = AreaId("office".to_owned());
         let cache = StateCache::load(snapshot);
-        signals(&cache, OFFICE, Some(&office), &[], None, voice)
+        signals(&cache, OFFICE, Some(&office), voice)
     }
 
     /// The `field` of each person of `signals`, by entity ID.

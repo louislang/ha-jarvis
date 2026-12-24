@@ -155,17 +155,6 @@ enroll_threshold = 0.5 # proximity 1 / (1 + distance): 1 m or less
 min_enroll_ms = 1500
 min_profile = 5
 
-# Optional. The people are the `person` entities of HA. An entry only replaces the discovered
-# trackers of one person.
-# [[people]]
-# person = "person.louis"
-# trackers = [{ area = "sensor.louis_watch_area", distance = "sensor.louis_watch_distance" }]
-
 # Optional. The form of address of each person, for `{{ address }}` in responses.
 # [address]
 # "person.ali" = "Lady Lang"
-
-# Optional. Discovery finds the presence sensors when this is not set.
-# [[satellites]]
-# satellite = "assist_satellite.carson_bedroom"
-# presence = ["binary_sensor.bedroom_presence"]

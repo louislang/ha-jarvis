@@ -105,8 +105,6 @@ use crate::domain::model::Prediction;
 use crate::domain::responses::Pool;
 use crate::domain::responses::Pools;
 use crate::domain::responses::Response;
-use crate::domain::speaker::PersonTrackers;
-use crate::domain::speaker::Satellite;
 use crate::domain::speech::Audio;
 use crate::domain::speech::CommitPolicy;
 use crate::domain::state::EntityId;
@@ -258,12 +256,6 @@ pub struct Config {
     pub mqtt: Option<MqttConfig>,
     /// Speaker identification.
     pub speaker: SpeakerConfig,
-    /// The tracker overrides of the people. The people are the `person` entities of HA.
-    #[serde(default)]
-    pub people: Vec<PersonTrackers>,
-    /// The satellites whose presence sensors replace discovery.
-    #[serde(default)]
-    pub satellites: Vec<Satellite>,
     /// The form of address of each person entity, for `{{ address }}` in responses.
     #[serde(default)]
     pub address: BTreeMap<String, String>,
@@ -2166,7 +2158,7 @@ async fn start_app_with(
     )
     .await?;
     let prerender = start_prerender(config, &loaded.2.speech, &task.pools, &cache);
-    start_report(config, &cache);
+    start_report(&cache);
     let started = started(
         config,
         (task, queues, habits, reasoner, timers),
@@ -2341,8 +2333,6 @@ fn speakers(config: &Config) -> anyhow::Result<Arc<Speakers>> {
     Ok(Arc::new(Speakers {
         voices: Arc::new(SherpaVoices::try_new(&config.speaker, store)?),
         config: config.speaker.clone(),
-        people: config.people.clone(),
-        satellites: config.satellites.clone(),
         addresses: config.address.clone(),
     }))
 }
@@ -2756,16 +2746,14 @@ fn start_prerender(
     })
 }
 
-/// Starts a task that logs the discovery report of the first snapshot in `cache`, with the
-/// overrides of `config`.
-fn start_report(config: &Config, cache: &watch::Receiver<StateCache>) {
-    let (people, satellites) = (config.people.clone(), config.satellites.clone());
+/// Starts a task that logs the discovery report of the first snapshot in `cache`.
+fn start_report(cache: &watch::Receiver<StateCache>) {
     let mut cache = cache.clone();
     tokio::spawn(async move {
         if cache.changed().await.is_err() {
             return;
         }
-        let report = domain::speaker::discovery_report(&cache.borrow(), &people, &satellites);
+        let report = domain::speaker::discovery_report(&cache.borrow());
         for line in report {
             tracing::info!("discovery: {line}");
         }
@@ -3208,8 +3196,6 @@ mod tests {
             web: expected_web(),
             mqtt: Some(expected_mqtt()),
             speaker: expected_speaker(),
-            people: Vec::new(),
-            satellites: Vec::new(),
             address: BTreeMap::new(),
         };
         assert_eq!(Config::parse(VALID)?, expected);
@@ -3230,12 +3216,20 @@ mod tests {
         Ok(())
     }
 
-    /// AC-15.1-4.
+    /// AC-26.4-1.
     #[test]
-    fn ac_15_1_4_config_without_people_has_no_overrides() -> anyhow::Result<()> {
-        assert!(!VALID.contains("\n[[people]]"));
-        assert_eq!(Config::parse(VALID)?.people, []);
-        Ok(())
+    fn ac_26_4_1_people_and_satellites_entries_are_unknown_fields() {
+        let entries = [
+            ("people", "person = \"person.louis\"\ntrackers = []"),
+            (
+                "satellites",
+                "satellite = \"assist_satellite.carson_office\"\npresence = []",
+            ),
+        ];
+        for (field, entry) in entries {
+            let error = parse_error(&format!("{VALID}\n[[{field}]]\n{entry}\n"));
+            assert!(error.contains(field), "error has no {field}: {error}");
+        }
     }
 
     /// A zero `learn.check_interval_s` is an error, so the check task never gets a zero interval.

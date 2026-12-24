@@ -88,7 +88,6 @@ flowchart LR
     crate --> crate_domain_learn
     crate --> crate_domain_model
     crate --> crate_domain_responses
-    crate --> crate_domain_speaker
     crate --> crate_domain_speech
     crate --> crate_domain_state
     crate --> crate_domain_state_cache
