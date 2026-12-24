@@ -89,7 +89,7 @@ Estimates of the changed lines: 26.1 about 30, 26.2 about 110, 26.3 about 150, 2
 **Goal:** Remove the `[[people]]` and `[[satellites]]` overrides of discovery. The people, the trackers and the presence sensors then come only from the HA registries.
 
 - **Implements:** G12. **Depends on:** 26.3.
-- **Files:** modify `src/domain/speaker.rs`, `src/app/conversation.rs`, `src/testing/fakes.rs`, `src/lib.rs`, `jarvis.toml`.
+- **Files:** modify `src/domain/speaker.rs`, `src/app/conversation.rs`, `src/testing/fakes.rs`, `src/lib.rs`, `jarvis.toml`, `README.md`.
 
 **Model.**
 

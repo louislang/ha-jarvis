@@ -81,8 +81,6 @@ use crate::domain::responses::Pools;
 use crate::domain::responses::Response;
 use crate::domain::select;
 use crate::domain::speaker;
-use crate::domain::speaker::PersonTrackers;
-use crate::domain::speaker::Satellite;
 use crate::domain::speaker::Signals;
 use crate::domain::speaker::Speaker;
 use crate::domain::speech::Audio;
@@ -233,16 +231,13 @@ pub struct Recorder {
     pub speakers: Arc<Speakers>,
 }
 
-/// The voice profiles, the `[speaker]` settings and the overrides of speaker identification.
+/// The voice profiles, the `[speaker]` settings and the forms of address of speaker
+/// identification.
 pub struct Speakers {
     /// The voice profiles of the people.
     pub voices: Arc<dyn VoiceProfiles>,
     /// The `[speaker]` section.
     pub config: SpeakerConfig,
-    /// The `[[people]]` entries.
-    pub people: Vec<PersonTrackers>,
-    /// The `[[satellites]]` entries.
-    pub satellites: Vec<Satellite>,
     /// The `[address]` table: the form of address of each person entity.
     pub addresses: BTreeMap<String, String>,
 }
@@ -600,10 +595,9 @@ impl Conversation {
     /// embedding or of the voice profiles, which keeps the address of `heard`.
     async fn identify_voice(&self, heard: &mut Heard, context: &Context) -> Option<Identified> {
         let (id, committed) = (heard.id, heard.utterance.as_mut()?);
-        let origin = (context.satellite_id.clone(), context.device_id.clone());
         let speakers = &self.recorder.speakers;
         let identified = speakers
-            .identified(&self.queues.cache, origin, committed)
+            .identified(&self.queues.cache, context.device_id.as_deref(), committed)
             .await;
         let identified = identified
             .inspect_err(|error| tracing::info!("no voice identification for {id}: {error:#}"))
@@ -676,8 +670,8 @@ impl Conversation {
     /// in the hot cache identify, without the voice embedding.
     fn address(&self, context: &Context) -> Option<String> {
         let speakers = &self.recorder.speakers;
-        let origin = (context.satellite_id.clone(), context.device_id.clone());
-        let signals = speakers.signals(&self.queues.cache.borrow(), origin, None);
+        let device = context.device_id.as_deref();
+        let signals = Speakers::signals(&self.queues.cache.borrow(), device, None);
         let found = speakers.identify(&signals)?;
         speakers.addresses.get(&found.person.0).cloned()
     }
@@ -2221,9 +2215,6 @@ struct Identified {
     voiced_ms: u64,
 }
 
-/// The satellite entity and the device of a request.
-type Origins = (Option<String>, Option<String>);
-
 /// The reply to a dialog answer that ends the routing, with its prediction and the parts of its
 /// record, or `None` for a cancel, which is not logged.
 type Answered = (Handled, Option<(Prediction, Decided)>);
@@ -2274,7 +2265,7 @@ struct Decided {
 
 impl Speakers {
     /// Awaits the embedding of `committed`, and identifies the speaker of a request from the
-    /// satellite and the device of `origin` in `cache` with the voice similarities.
+    /// satellite device `device` in `cache` with the voice similarities.
     ///
     /// # Errors
     ///
@@ -2282,12 +2273,12 @@ impl Speakers {
     async fn identified(
         &self,
         cache: &watch::Receiver<StateCache>,
-        origin: Origins,
+        device: Option<&str>,
         committed: &mut Committed,
     ) -> anyhow::Result<Identified> {
         let embedding = (&mut committed.embedding).await??;
         let similarities = self.voices.similarities(&embedding).await?;
-        let signals = self.signals(&cache.borrow(), origin, Some(&similarities));
+        let signals = Self::signals(&cache.borrow(), device, Some(&similarities));
         let found = self.identify(&signals);
         Ok(Identified {
             embedding,
@@ -2297,22 +2288,15 @@ impl Speakers {
         })
     }
 
-    /// The signals in `cache` of a request from the satellite and the device of `origin`, with
-    /// the voice `similarities`, or none without an embedding.
+    /// The signals in `cache` of a request from the satellite device `device`, with the voice
+    /// `similarities`, or none without an embedding.
     fn signals(
-        &self,
         cache: &StateCache,
-        (satellite, device): Origins,
+        device: Option<&str>,
         similarities: Option<&BTreeMap<String, f32>>,
     ) -> Signals {
-        let area = device
-            .as_deref()
-            .and_then(|device| cache.area_of_device(device));
-        let entry = self.satellites.iter();
-        let mut entry = entry.filter(|entry| satellite.as_deref() == Some(&*entry.satellite.0));
-        let presence = entry.next().map(|entry| entry.presence.clone());
-        let device = device.as_deref().unwrap_or_default();
-        speaker::signals(cache, device, area, &self.people, presence, similarities)
+        let area = device.and_then(|device| cache.area_of_device(device));
+        speaker::signals(cache, device.unwrap_or_default(), area, similarities)
     }
 
     /// The speaker of `signals` by rules 2 to 4.
