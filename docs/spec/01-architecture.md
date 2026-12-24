@@ -55,8 +55,7 @@ Dependency rules:
                                    │   │ dialog habits feedback │ │                     adapters/plex.rs ─▶ Plex
                                    │   │ learn speaker speech   │ │   Models ─────────▶ LiveModels (lib.rs)
                                    │   └────────────────────────┘ │   PluginRequests ─▶ adapters/files.rs
-                                   │                              │   TimerStore ─────▶ adapters/sqlite.rs
-                                   │                              │   MuteStore ──────▶ adapters/sqlite.rs
+                                   │                              │   RowStore<T> ────▶ adapters/sqlite.rs
                                    │                              │   ClipStore ──────▶ adapters/sqlite.rs
                                    │                              │   MediaLibrary ───▶ adapters/plex.rs ─▶ Plex
                                    │                              │   Status ─────────▶ adapters/mqtt.rs (no port) ─▶ MQTT broker
@@ -83,8 +82,7 @@ All ports are in `src/ports.rs`. A port gets a method only in the phase that use
 | `Reasoner` | Driven | `warm`, `answer` (gives steps: sentence, call, plugin, ask, done), `generate`, `paraphrase`, `embed`, `propose` | `adapters/openai.rs` |
 | `Plugin` | Driven | `tool`, `fetch` | One adapter for each remote API: `adapters/open_meteo.rs` (weather), `adapters/plex.rs` (new shows) |
 | `InteractionLog` | Driven | `append`, `update`, `list`, `get`, `audio`, `embedding`, `mark`, `marked`, `deferred`, `prune` | `adapters/sqlite.rs` |
-| `TimerStore` | Driven | `load`, `save` | `adapters/sqlite.rs` (the table `timers` of `jarvis.db`) |
-| `MuteStore` | Driven | `load`, `save` | `adapters/sqlite.rs` (the table `mutes` of `jarvis.db`) |
+| `RowStore<T>` | Driven | `load`, `save` | `adapters/sqlite.rs` (one row of the table `timers` or `mutes` of `jarvis.db`) |
 | `ClipStore` | Driven | `add` | `adapters/sqlite.rs` (the table `clips` of `jarvis.db`) |
 | `Store<T>` | Driven | `load`, `save` | `adapters/files.rs` (TOML or JSON from the file extension) |
 | `Clock` | Driven | `now` | `SystemClock` in `src/lib.rs` |
@@ -168,7 +166,7 @@ Satellite ◀──audio─────┘◀── AudioChunk... ────�
 20. **System Two teaches System One.** Jarvis clusters the OpenAI embeddings of recent requests that System Two answered: `unknown` requests, requests under `model.threshold` and requests that System One cannot act on. For each large cluster, System Two writes a proposal for a new intent: name, kind, examples, responses and an optional service. Jarvis validates it and saves it to `learned.toml`. The next training run adds it to the model, so System One handles these requests.
 21. **Device control needs approval.** A proposal with a `service` waits for your approval in the Jarvis tab. Other proposals become active immediately.
 22. **Prefetch has no side effects.** A prefetch answer must not change the house. A `Call` step during a prefetch runs only when its service is in `learn.prefetch_services` (read-only services such as `calendar.get_events`). Any other `Call` discards that prefetch. A `Plugin` step always runs, because a plugin only reads data (decision 30). A `States` step also always runs, because it only reads the hot cache (sub-phase 7.6).
-23. **Discovery from HA.** Jarvis reads the HA registries in the hot cache. The people of the house are the `person` entities of HA, so `jarvis.toml` lists no people. Each `person` entity lists its `device_trackers`. The sensors on the same device as a tracker give its area and distance (for example from Bermuda with the satellites as Bluetooth proxies). The `binary_sensor` entities with device class `occupancy`, `presence` or `motion` on the satellite device are its presence sensors. Configuration can override discovery. In the reference house (section 11) the presence sensors have no device class. Set their device class to `occupancy` in HA, or list them in `[[satellites]]`.
+23. **Discovery from HA.** Jarvis reads the HA registries in the hot cache. The people of the house are the `person` entities of HA, so `jarvis.toml` lists no people. Each `person` entity lists its `device_trackers`. The sensors on the same device as a tracker give its area and distance (for example from Bermuda with the satellites as Bluetooth proxies). The `binary_sensor` entities with device class `occupancy`, `presence` or `motion` on the satellite device are its presence sensors. Configuration does not override discovery (sub-phase 26.4). In the reference house (section 11) the presence sensors have no device class. Set their device class to `occupancy` in HA.
 24. **Audio correlation.** HA sends the audio (`asr`) and the transcript (`handle`) on different connections with no shared ID. The speech use case keeps each committed utterance (text, audio, time) for `log.correlate_s`. For a voice request (a context with a `satellite_id`), the conversation use case finds the one utterance with the same normalized text and removes it. An ambiguous match gives no audio. Speaker identification uses the same correlation.
 25. **Logging is not on the critical path.** Jarvis writes the interaction after it returns `Handled`. Later announces and questions update the same record.
 26. **Feedback rules.** No mark changes a decision or a response. Marks are labeled training data in the log: the next training run of System One learns from the action marks and their corrections (phase 13).
@@ -179,14 +177,14 @@ Satellite ◀──audio─────┘◀── AudioChunk... ────�
 31. **Fixed TTS input lengths.** ONNX Runtime keeps the cuDNN state of a `Conv` node only for its last input shape, so each new reply length added about 230 ms to the TTS on the GPU host. Jarvis runs the four Supertonic-3 graphs itself through `ort`, with the fp32 vector estimator and vocoder. It adds zeros and masks to each input up to one of two lengths: 64 text ids and 64 latent frames, or 160 text ids and 192 latent frames. Each length has its own set of sessions, so a change of length builds no new plans. A longer input keeps its length (sub-phases 9.3 and 9.3b).
 32. **Plugin requests through a local folder.** When System Two finds that a cluster needs remote data that no plugin gives, Jarvis does not guess an answer source. It writes one Markdown file for the cluster into the folder `learn.plugin_requests` through the `PluginRequests` port: the example requests, the usual times, the data needed and the task (sub-phase 14.13). The file name is the name of the future fetch intent. Claude watches the folder and writes a normal code PR with the plugin, the fetch intent and its `fresh_min`, and the tests. CI, the Codex review and your review gate it as any other PR, and the next release puts it on the GPU host. How Claude watches the folder is outside Jarvis (field log of sub-phase 14.13). Without `learn.plugin_requests`, Jarvis writes no plugin requests. Thus Jarvis needs no remote service and no token for this.
 
-33. **A tab in Home Assistant.** You use Jarvis through HA, so the review page, the status and the settings form are one tab in the HA sidebar, as Music Assistant has. HA runs the Supervisor on the HA host, and Jarvis runs on the GPU host. The Jarvis add-on is an `nginx` reverse proxy on the HA host. HA ingress gives the sidebar entry, the HA login and remote access, and serves the tab under a path prefix. Thus the page uses only relative URLs. The add-on adds the bearer token of `web.token_env` to each request, so the page has no token prompt. When Jarvis does not answer, the add-on shows its own down page. The status entity does not depend on the add-on: Jarvis publishes it through MQTT discovery with a `unique_id`, a retained state and a last will `offline`. Thus the broker marks Jarvis offline when the process dies, and the entity stays after an HA restart. The settings form shows a fixed list of fields and no secret. A save checks the new file with the checks of the start, keeps the old file, and restarts Jarvis with exit code 75, which the unit restarts. When the next start fails or crashes before it is ready, Jarvis puts the old file back and starts again, and the status shows the reason. One save gives at most two automatic restarts (sub-phases 12.8 to 12.9g).
+33. **A tab in Home Assistant.** You use Jarvis through HA, so the review page, the status and the settings form are one tab in the HA sidebar, as Music Assistant has. HA runs the Supervisor on the HA host, and Jarvis runs on the GPU host. The Jarvis add-on is an `nginx` reverse proxy on the HA host. HA ingress gives the sidebar entry, the HA login and remote access, and serves the tab under a path prefix. Thus the page uses only relative URLs. The add-on adds the bearer token of `JARVIS_WEB_TOKEN` to each request, so the page has no token prompt. When Jarvis does not answer, the add-on shows its own down page. The status entity does not depend on the add-on: Jarvis publishes it through MQTT discovery with a `unique_id`, a retained state and a last will `offline`. Thus the broker marks Jarvis offline when the process dies, and the entity stays after an HA restart. The settings form shows a fixed list of fields and no secret. A save checks the new file with the checks of the start, keeps the old file, and restarts Jarvis with exit code 75, which the unit restarts. When the next start fails or crashes before it is ready, Jarvis puts the old file back and starts again, and the status shows the reason. One save gives at most two automatic restarts (sub-phases 12.8 to 12.9g).
 34. **Speech biasing.** The second pass decodes with modified beam search and a list of hotwords: the names and aliases of the areas, of the entities that people control (lights, switches, fans, climate, covers, locks, media players, scenes, scripts and automations), the command verbs of the intent catalog (`verbs`, for example "Resume" and "Turn on"), and the playlists, artists and albums of the Music Assistant library. A phrase of the list that the audio matches gets `asr.hotwords_score` for each token. Each stream gets the list (`create_stream_with_hotwords`), so the list changes without a model reload. Jarvis builds the list at the start and each hour (sub-phases 18.17 to 18.18b). On the GPU host with the CPU provider, "Play Radio Head." became "Play Radiohead." and "Activate movie time." became "Activate Movie Time.". Hotwords keep the case of the names: hotwords in capital letters broke the decode. A verb has a capital first letter, because it starts the sentence. The first pass stays greedy, because on the GPU host its text only gives the speculative prediction.
 35. **TV playback through Plezy.** Movies and shows play in the Plezy app on the Apple TV of the Living Room, not on the Plex player of the Sony TV, because Plezy on the Apple TV plays more reliably. Each TV intent names the Apple TV as its `entity`. Jarvis first turns on the TV. Then it plays the link `plezy://play?server=<server>&id=<item>` with `media_player.play_media`, and after `PLEZY_WAIT` it presses Select on the remote of the Apple TV to accept the "Open in Plezy" popup of tvOS. The link has the Plex server ID and the item key from the title list, so one form plays a movie, a show and one episode (sub-phases 18.19 to 18.19c). System Two plays a title through the same work with the tool `play_on_tv` (sub-phase 18.19g).
 36. **Timers in HA timer helpers.** A voice timer runs in an HA timer helper, so HA keeps the time, and the HA UI shows and controls the timer. You create the helpers once, with "Restore" on, for example `timer.jarvis_1` to `timer.jarvis_5`. Jarvis uses each helper whose entity ID starts with `timer.jarvis_`. Jarvis needs no admin rights and creates no helper. Jarvis keeps a table: the helper, the satellite, the name and the spoken duration of each timer. It saves the table in `jarvis.db` after each change and loads it at the start. At each connection to HA, also the first, an entry whose helper is `idle` and whose start call does not run goes with no ring, because Jarvis cannot tell a missed end from a cancel. A new timer takes the free helper with the lowest entity ID: `idle` in HA and not in the table. HA fires `timer.finished` at the end of a timer and `timer.cancelled` at a cancel. A state change cannot tell them apart, so Jarvis subscribes to both events. At `timer.finished`, the satellite that set the timer announces its end every 15 s, 8 times, through its announce queue, until the user says a cancel phrase of `dialog.cancel` ("stop") on that satellite or cancels that timer by name (phase 19).
 37. **Stop and mute.** A cancel phrase of `dialog.cancel` ("stop", "never mind") on a satellite never goes to System One or System Two. Each request on a satellite already increases its generation, which drops its queued announces, stops its System Two and fetch jobs at their next step and closes its dialog (sub-phases 10.5b and 16.1b). The Satellite1 stops its own speech at the wake word. Thus a cancel phrase only adds the stop of the ring of the satellite and the reply "Okay.". A bare "stop" pauses all music that plays (`music_pause`, decision 43) only when Jarvis did nothing on the satellite: no ring, no open dialog, no live job or queue item, and no speech in the last 10 s. "Mute" also turns on the `_mute_microphones` switch of the satellite through HA, so the satellite stops listening. You unmute with the button of the satellite, the switch in HA or the Jarvis tab. At the end of "mute for ten minutes", Jarvis unmutes only when the switch still has the `on` state of the mute, so a change by a person or by training wins. The end waits for the end of a local training run. Jarvis keeps the timed mutes in the table `mutes` of `jarvis.db`, so a restart keeps them (phase 20).
 38. **Timer progress on the LED ring.** The Satellite1 firmware draws a progress ring only for an HA Assist timer, and a Jarvis timer is an HA timer helper. Thus Jarvis keeps a mirror: an Assist timer on the satellite that set the timer, for the time left of its helper and `MIRROR_PAD` more. Jarvis sends each mirror command as text to the HA conversation agent `conversation.home_assistant` with `assist_pipeline/run`, the intent stage only and the device of the satellite. HA speaks nothing in this mode. The name of a mirror is fixed for each helper ("jarvis 1" for `timer.jarvis_1`), so each command targets one Assist timer. The mirror follows the helper in the view of `TimerDesk`: it starts at a new run, pauses and resumes with the helper, and Jarvis cancels it when the helper stops. The helper ends `MIRROR_PAD` before its mirror, and an end cancel goes ahead of the other queued commands, so the firmware does not ring in normal operation, and Jarvis rings as before. A slow HA can still let a mirror ring. A failed mirror command only logs. After a restart of Jarvis, HA or the satellite, a new mirror for the time left replaces the old one (sub-phases 19.13 to 19.18).
 39. **TV resume and rewind.** "Resume the TV" and "rewind" act on the Apple TV from each room, as the other TV controls do (decision 35). A rewind seeks to the play position at the request minus the spoken duration, or minus 30 s with no duration, and to 0 when that is less than 0. A bare "resume" plays again the target of `music_resume` or `tv_resume` in the area of the satellite that is `paused` with the latest `last_updated` in the hot cache. It counts the TV only in the area of the TV. With no paused target, Jarvis says "Nothing is paused.". Jarvis stores no state for this (phase 21).
-40. **Music shuffle.** "Turn on shuffle" and "turn off shuffle" call `media_player.shuffle_set` on the music player that plays now, in any room. A music player is a candidate of the speaker filter, so the TV never gets a shuffle call. Of the speakers that are `playing` in the hot cache, a speaker in the area of the satellite comes first, then the latest `last_updated`, then the lowest entity ID. With no playing speaker, Jarvis says "Nothing is playing." and makes no call. Music Assistant keeps shuffle as a setting of the queue of the player. Thus before a playlist match plays, Jarvis turns shuffle on, and before an album match plays, Jarvis turns it off. An artist or a track match keeps the setting of the queue. Jarvis stores no state for this (phase 22).
+40. **Music shuffle.** "Turn on shuffle" and "turn off shuffle" call `media_player.shuffle_set` once, on each speaker that plays, with the rule of "stop the music" (decision 43, sub-phase 26.5). A music player is a candidate of the speaker filter, so the TV never gets a shuffle call. With no playing speaker, Jarvis says "Nothing is playing." and makes no call. Music Assistant keeps shuffle as a setting of the queue of the player. Thus before a playlist match plays, Jarvis turns shuffle on, and before an album match plays, Jarvis turns it off. An artist or a track match keeps the setting of the queue. Jarvis stores no state for this (phase 22).
 41. **Wake word clips through the satellites.** The satellites wake on "Carson" with a microWakeWord model on the device. The NVIDIA Docker trainer of TaterTotterson makes the model on the GPU host from clips of the voices of the house, while Jarvis is stopped. The clips come through the satellites, so they have the audio processing of the device. In a clip session, which you start in the Jarvis tab for one satellite and one person, Jarvis asks "Say the wake word." with `start_conversation` (decision 17). It keeps the audio of each answer as one clip in the table `clips` of `jarvis.db`, and asks again. An answer in a session never goes to System One or System Two, and the interaction log does not record it. A cancel phrase, the Stop button, a failed ask, or no answer within `dialog.timeout_s` after an ask ends the session. The sessions are in memory only. `prune` does not delete clips, so a later firmware can get a retrain. The command `jarvis clips` writes the clips as WAV files for the trainer. HA gets channel 0 of the XMOS chip, with AGC, and the wake word model hears channel 1, without AGC. Jarvis accepts this difference. Jarvis runs no trainer and has no wake word code (phase 23).
 42. **Input gain.** The satellites send quiet audio through HA: an RMS of about 0.005 to 0.009 of full scale, against about 0.05 to 0.1 for the TTS audio of the tests. The Silero VAD with `vad_threshold = 0.65` found no voice in it, so a live request never committed early and waited for `audio-stop`. The STT adapter multiplies each sample by the integer `asr.input_gain`, saturated at the `i16` limits, before the VAD and both passes. The stored audio and the voice embedding keep the samples that HA sends, so the embeddings stay comparable with the voice profiles. The audio stream has no satellite ID (decision 2), so one gain applies to all satellites. The GPU host has `input_gain = 4`. Without the key, the gain is 1 (phase 24).
 43. **Stop all music.** "Stop the music" (`music_pause`) with no area slot calls `media_player.media_pause` once, on each candidate of the speaker filter that is `playing` in the hot cache, in the whole house. The area of the satellite does not limit it, and a bare "stop" does the same. An area slot that names an area limits the call to the playing candidates in that area. An area slot that names a group player keeps the group rule of sub-phase 18.15b. With no playing candidate, Jarvis says "Nothing is playing." and makes no call. One call with all targets is enough: HA can call the entities of one call in any order, and a pause of a paused player changes nothing. The TV is not a candidate of the speaker filter. The other music controls keep the speaker of the area with the lowest entity ID. Jarvis stores no state for this (phase 25).
@@ -342,7 +340,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/domain/training.rs` | Domain | Training set, context samples, held-out split, accuracy, accept rule, change count. | 3.3 |
 | `src/domain/model.rs` | Domain | Softmax, BIO decode, prediction ranking. | 3.11 |
 | `src/domain/responses.rs` | Domain | Pools: select, render, record use, backfill policy, validation. | 4.1 |
-| `src/domain/select.rs` | Domain | Entity selection for an intent and an area, the choice of a bare resume, the music player that plays now and the music players that play. | 4.4 |
+| `src/domain/select.rs` | Domain | Entity selection for an intent and an area, the choice of a bare resume and the music players that play. | 4.4 |
 | `src/domain/decide.rs` | Domain | `decide`: prediction and context to `Decision`. | 4.5 |
 | `src/domain/speech.rs` | Domain | Audio type, commit policy, audio chunks, sentence split, audio correlation, hotword list, input gain. | 6.2 |
 | `src/domain/dialog.rs` | Domain | Dialog state, answer fill, cancel, turn limit. | 10.2 |
@@ -368,7 +366,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/adapters/sherpa.rs` | Adapter | `SpeechToText` (first and second pass), `VoiceEmbedder`, `VoiceProfiles` with sherpa-onnx. | 6.2 |
 | `src/adapters/supertonic.rs` | Adapter | `TextToSpeech` with the Supertonic-3 graphs in ONNX Runtime and fixed input lengths. | 9.3 |
 | `src/adapters/openai.rs` | Adapter | `Reasoner` with OpenAI. Prompt builders. | 7.1 |
-| `src/adapters/sqlite.rs` | Adapter | `InteractionLog` with SQLite. `TimerStore` (sub-phase 19.8), `MuteStore` (sub-phase 20.9) and `ClipStore` (sub-phase 23.1) in the same database. | 12.4 |
+| `src/adapters/sqlite.rs` | Adapter | `InteractionLog` with SQLite. `RowStore<T>` of the timers and the mutes (sub-phases 19.8, 20.9 and 26.3) and `ClipStore` (sub-phase 23.1) in the same database. | 12.4 |
 | `src/adapters/web.rs` | Driving adapter | Web server of the Jarvis tab with token auth. It calls `Review` and `Control`. | 12.8 |
 | `src/adapters/review.html` | Driving adapter | The page of the Jarvis tab: review, status, settings and the clip sessions. `web.rs` embeds it with `include_str!`. | 12.9 |
 | `src/adapters/mqtt.rs` | Adapter | The status entity through MQTT discovery, a retained state and a last will. No port (section 1). | 12.9c |
@@ -394,7 +392,7 @@ Unit tests are in a `#[cfg(test)] mod tests` block at the end of each source fil
 
 ## 9. Configuration Files
 
-`jarvis.toml` is the configuration of the GPU host. Another machine copies it to `jarvis.local.toml`, sets `device = "cpu"`, names the int8 files, removes `second_pass_dir`, sets `early_commit_ms = 250`, and runs `jarvis serve jarvis.local.toml`. Git ignores `jarvis.local.toml`. Without a second pass, the transcript is the first-pass text. The value 250 ms comes from sub-phase 6.6c: with `vad_min_silence_ms = 100`, the VAD ended the segment and flushed the last word about 203 ms after the last voiced sample, so 250 ms let the flush finish before an early commit. The value needs a new measurement with the defaults of sub-phase 9.1b. A machine whose audio does not come from the satellites removes `input_gain`, so the gain is 1.
+`jarvis.toml` is the configuration of the GPU host. Another machine copies it to `jarvis.local.toml`, sets `device = "cpu"`, names the int8 files, removes `second_pass_dir`, sets `early_commit_ms = 250`, and runs `jarvis serve jarvis.local.toml`. Git ignores `jarvis.local.toml`. Without a second pass, the transcript is the first-pass text. The value 250 ms comes from sub-phase 6.6c: with `vad_min_silence_ms = 100`, the VAD ended the segment and flushed the last word about 203 ms after the last voiced sample, so 250 ms let the flush finish before an early commit. The value needs a new measurement with the defaults of sub-phase 9.1b. A machine whose audio does not come from the satellites removes `input_gain`, so the gain is 1. Jarvis reads the secrets from fixed environment variables: `HA_TOKEN`, `OPENAI_API_KEY`, `JARVIS_WEB_TOKEN`, `PLEX_TOKEN` with `[plugins.plex]`, and `MQTT_USERNAME` and `MQTT_PASSWORD` with `[mqtt]` (sub-phase 26.6).
 
 `jarvis.toml`:
 
@@ -407,10 +405,8 @@ pools = "pools.json"
 
 [ha]
 url = "ws://homeassistant.local:8123/api/websocket"
-token_env = "HA_TOKEN"
 request_timeout_ms = 30000  # music_assistant.play_media answers after its search (sub-phase 18.7)
 announce_timeout_s = 60     # announce and ask: HA answers after the audio plays
-ping_interval_s = 30
 
 [model]
 dir = "models/system-one"
@@ -431,7 +427,6 @@ vad_min_silence_ms = 60
 early_commit_ms = 100
 endpoint_ms = 600
 max_utterance_ms = 8000
-hotwords = true     # second pass: beam search with the names of the house (decision 34)
 hotwords_score = 1.5
 input_gain = 4      # each sample times 4 before the VAD and the STT: the satellites send quiet audio (decision 42)
 
@@ -441,7 +436,6 @@ voice = 6     # speaker ID of the Supertonic voice style
 num_steps = 4 # denoising steps
 
 [openai]
-api_key_env = "OPENAI_API_KEY"
 model = "gpt-5.4-mini"
 timeout_ms = 8000
 warm_idle_s = 60
@@ -462,7 +456,6 @@ url = "https://api.open-meteo.com/v1/forecast"
 # Optional. Without this section, Jarvis has no Plex plugin.
 [plugins.plex]
 url = "http://plex.local:32400"
-token_env = "PLEX_TOKEN"
 
 [backfill]
 min_fresh = 3
@@ -484,7 +477,6 @@ cancel = ["never mind", "cancel", "forget it", "stop"]
 file = "habits.json"
 half_life_days = 14
 min_score = 2.0 # three days within 14 days (decision 10)
-save_interval_s = 300
 
 [train]
 state = "training.json"
@@ -535,14 +527,10 @@ correlate_s = 10
 
 [web]
 listen = "0.0.0.0:10701"
-token_env = "JARVIS_WEB_TOKEN"
-page_size = 50
 
 # Optional. Without this section, Jarvis publishes no status entity.
 [mqtt]
 url = "mqtt://homeassistant.local:1883"
-username_env = "MQTT_USERNAME"
-password_env = "MQTT_PASSWORD"
 
 [speaker]
 model = "models/wespeaker_en_voxceleb_CAM++.onnx"
@@ -555,20 +543,10 @@ min_enroll_ms = 1500
 min_profile = 5
 max_samples = 20
 
-# Optional. The people are the `person` entities of HA. An entry only replaces the discovered trackers.
-# [[people]]
-# person = "person.alex"
-# trackers = [{ area = "sensor.alex_watch_area", distance = "sensor.alex_watch_distance" }]
-
 # Optional. The form of address of each person, for `{{ address }}` in responses.
 # The settings of the Jarvis tab set it.
 # [address]
 # "person.ali" = "Lady Lang"
-
-# Optional. Discovery finds the presence sensors when this is not set.
-# [[satellites]]
-# satellite = "assist_satellite.bedroom"
-# presence = ["binary_sensor.bedroom_presence"]
 ```
 
 Discovery (decision 23) finds the trackers and the satellite presence sensors. A tracker area sensor is a sensor on the tracker device whose state is an area name. A tracker distance sensor is a sensor on the tracker device with the unit `m`.
@@ -662,7 +640,6 @@ examples = ["start training", "retrain yourself", "train your model", "start a n
 - `fresh_min` is how long the answer of a fetch or prefetch intent stays fresh, in minutes, for example 5 for traffic and 30 for the weather. Each fetch and prefetch intent has it, and no other kind has it. Before a usual time of the intent (phase 11), Jarvis prefetches the answer. Then it refreshes the answer each `fresh_min` until the window ends (sub-phases 14.9 to 14.10b).
 - `title` names the slot that holds a Plex title, and its value is the kind of the title: `show` or `movie`. Before the decision, Jarvis matches the slot value against the Plex titles. A title of the other kind plays with the first intent of that kind (sub-phase 18.9). An intent with `title` plays through Plezy (decision 35): its `data` holds the parts of the link, not HA service data (sub-phase 18.19c).
 - `search = true` makes Jarvis search Music Assistant for the `media_id` of the call and play the best match (sub-phase 18.13b). An artist match starts with one track of the artist (sub-phase 18.14). Only `play_music` has it.
-- `needs_speaker = true` gives the pool the `person` variable (sub-phase 4.2). No intent sets it, because sub-phase 15.7 is removed.
 - The area is the area slot. If no slot, it is the satellite area. The area slot matches an area name or alias without case sensitivity. For a command, an area slot that matches no area can name a Music Assistant speaker group (sub-phase 18.15).
 - `target = "entities"` uses all matching entities in the area.
 - `target = "entity"` uses `entity`, or the matching entity in the area with the lowest entity ID. `target` is `entity` when it is absent.
@@ -750,7 +727,7 @@ Training set file (the contract between Jarvis and `train/train.py`):
 | RunPod | RunPod serverless | GPU | — | Training fallback. |
 | HA host | Home Assistant OS with the Supervisor | — | — | Runs HA, the Jarvis add-on and the MQTT broker (Mosquitto add-on). |
 
-The GPU host runs Jarvis as the systemd unit `jarvis`: `jarvis serve jarvis.toml` in a checkout of the release tag. An environment file of the unit holds the secrets, `ORT_DYLIB_PATH`, which points to the `libonnxruntime` in the release folder, and `LD_LIBRARY_PATH`, which points to the release folder (sub-phase 6.1). Port 10700 (Wyoming) has no authentication, so the host firewall accepts it only from the HA host. Port 10701 (web) needs the token of `web.token_env`. The unit has `RestartForceExitStatus=75`: Jarvis exits with code 75 after a save of the settings form and after a failed or crashed first start with the new settings, and systemd then starts it again (sub-phases 12.9f and 12.9i). Other exit codes do not restart it, so the restarts do not loop.
+The GPU host runs Jarvis as the systemd unit `jarvis`: `jarvis serve jarvis.toml` in a checkout of the release tag. An environment file of the unit holds the secrets, `ORT_DYLIB_PATH`, which points to the `libonnxruntime` in the release folder, and `LD_LIBRARY_PATH`, which points to the release folder (sub-phase 6.1). Port 10700 (Wyoming) has no authentication, so the host firewall accepts it only from the HA host. Port 10701 (web) needs the token of `JARVIS_WEB_TOKEN`. The unit has `RestartForceExitStatus=75`: Jarvis exits with code 75 after a save of the settings form and after a failed or crashed first start with the new settings, and systemd then starts it again (sub-phases 12.9f and 12.9i). Other exit codes do not restart it, so the restarts do not loop.
 
 VRAM budget of live Jarvis on the GPU host (6 GB). A local training run does not share the GPU with live Jarvis, so it has no row.
 

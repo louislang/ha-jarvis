@@ -367,4 +367,4 @@ These steps are not tests and gate nothing.
 
 1. Make sure the satellite firmware supports `assist_satellite.start_conversation`.
 2. Make sure `handled` with empty text makes the satellite speak nothing.
-3. For each dialog in `00-overview.md` section 1.4, make sure the satellite listens after each question without the wake word.
+3. For each dialog in `00-overview.md` section 1.3, make sure the satellite listens after each question without the wake word.
