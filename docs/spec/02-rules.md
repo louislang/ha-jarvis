@@ -15,7 +15,7 @@ This file uses the technical names in `00-overview.md` section 0.3. All sub-phas
 
 | # | Rule | Enforced by |
 |---|---|---|
-| R1 | Rust stable, edition 2024. Python is permitted only in `train/`. The other non-Rust code is the inline JavaScript of `src/adapters/review.html` and the Jarvis add-on: `repository.yaml` and the files of `addon/` that `01-architecture.md` section 8 lists (YAML, `Dockerfile`, `nginx` configuration, a start script of at most 10 lines and a static page with no script), and the POSIX `sh` install script `install.sh` (sub-phase 27.8). | Review, structure tests of sub-phase 12.9g |
+| R1 | Rust stable, edition 2024. Python is permitted only in `train/`. The other non-Rust code is the inline JavaScript of `src/adapters/review.html` and the Jarvis add-on: `repository.yaml` and the files of `addon/` that `01-architecture.md` section 8 lists (YAML, `Dockerfile`, `nginx` configuration, a start script of at most 10 lines and a static page with no script), the POSIX `sh` install script `install.sh` (sub-phase 27.8), and the `Dockerfile` and `compose.yaml` of the Jarvis image (sub-phase 27.9). | Review, structure tests of sub-phase 12.9g |
 | R2 | `cargo fmt --check` passes. | `rust-format` |
 | R3 | `cargo clippy --all-targets -- -D clippy::pedantic -D warnings` passes. | `rust-lint` |
 | R4 | A function has a maximum of 50 lines. | `rust-lint` (`too_many_lines`, `clippy.toml`) |
@@ -181,6 +181,7 @@ Every test gives the same result on every run with the same code.
 9. Merge only with `just merge <pr>` (sub-phases 0.15 and 0.16). It merges a PR whose base is `main` (the bottom layer of a stack, a spec PR or a fix PR) by squash when the PR head contains the head of `main` (the PR is not behind its base), every required check passed (a skipped `gpu-test` passes only for a docs-only PR, section 7.3), every review thread is resolved, every check box is checked, and the title, the branch and the summary follow rules 1, 4 and 6. The squash commit is the inspected head commit, with the PR title and summary as its message. GitHub then rebases the rest of the stack. Only one `just merge` runs at a time: `gh pr merge` cannot require a base commit, so a second merge that runs at the same time can squash onto a `main` that moved after its check.
 10. Bootstrap: a rule applies from the sub-phase that adds its gate. Until then, check the rule by hand. Before sub-phase 0.5, the PR description has a summary and short bullet points. Before sub-phase 0.6, count the PR size with `git diff --numstat`. Do not push to `main`. Merge layers 0.2 to 0.15 with `gh pr merge --squash --subject "<PR title>" --body "<PR summary>"` when every CI job passed, every review thread is resolved and every check box is checked. Sub-phase 0.16 merges itself with its own `just merge`.
 11. After a change to a lower layer, run `gh stack rebase` and `gh stack push`.
+12. A PR that adds or changes a capability or a setup step updates `README.md` or the matching guide of `docs/guide/` in the same PR. A spec PR does not change `README.md` or `docs/guide/`.
 
 ### 7.2 Commits
 
