@@ -38,9 +38,6 @@ pub struct Intent {
     /// The command verbs that start a request, with a capital first letter.
     #[serde(default)]
     pub verbs: Vec<String>,
-    /// True when the intent acts for the speaker.
-    #[serde(default)]
-    pub needs_speaker: bool,
     /// The slots that can be missing.
     #[serde(default)]
     pub optional: Vec<String>,
@@ -289,7 +286,7 @@ fn check_slots(intent: &Intent) -> Result<(), CatalogError> {
     check_normal(intent)?;
     let mut allowed = BTreeSet::new();
     insert_slots(intent, &mut allowed);
-    for name in &["area", "entity", "person", "response"] {
+    for name in &["area", "entity", "response"] {
         allowed.insert((*name).to_owned());
     }
     if let Some(entity) = &intent.entity {
@@ -670,16 +667,18 @@ mod tests {
         assert!(error.contains("habit_defaults"), "{error}");
     }
 
-    /// AC-11.2-2.
+    /// AC-26.1-1.
     #[test]
-    fn ac_11_2_2_untagged_template_variable_names_variable() {
+    fn ac_26_1_1_untagged_template_variable_names_variable() {
+        for name in ["season", "person"] {
+            let result = validate(|intents| {
+                let template = format!("{{{{ {name} }}}}");
+                intents[3].data.insert(name.to_owned(), template);
+            });
+            assert_eq!(result, Err(CatalogError::Untagged(name.to_owned())));
+        }
         let result = validate(|intents| {
-            let season = "{{ season }}".to_owned();
-            intents[3].data.insert("season".to_owned(), season);
-        });
-        assert_eq!(result, Err(CatalogError::Untagged("season".to_owned())));
-        let result = validate(|intents| {
-            let built_ins = "{{ area }} {{ person }} {{ response }}".to_owned();
+            let built_ins = "{{ area }} {{ response }}".to_owned();
             intents[1].data.insert("percentage".to_owned(), built_ins);
             intents[1].entity = Some("{{ entity }}".to_owned());
         });

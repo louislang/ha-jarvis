@@ -548,9 +548,6 @@ fn variables(name: &str, catalog: &Catalog) -> BTreeSet<String> {
     catalog::insert_slots(intent, &mut variables);
     let mut variables = pool_variables(variables, intent.kind, intent.target);
     variables.insert("address".to_owned());
-    if intent.needs_speaker {
-        variables.insert("person".to_owned());
-    }
     variables
 }
 
@@ -1176,17 +1173,16 @@ mod tests {
         }
     }
 
-    /// AC-11.2-3.
+    /// AC-26.1-2.
     #[test]
-    fn ac_11_2_3_unknown_variable_names_pool_and_variable() {
+    fn ac_26_1_2_unknown_variable_names_pool_and_variable() {
         let result = validate(|pools, _| set(pools, "tv_show", &["{{ show }} in {{ season }}."]));
         assert_eq!(result, unknown("tv_show", "season"));
         let result = validate(|pools, _| set(pools, "fan_on", &["{{ speed }}"]));
         assert_eq!(result, unknown("fan_on", "speed"));
-        let result = validate(|pools, catalog| {
-            catalog.intents[1].needs_speaker = true;
-            set(pools, "fan_on", &["{{ area }} {{ entity }} {{ person }}"]);
-        });
+        let result = validate(|pools, _| set(pools, "fan_on", &["{{ area }} {{ person }}"]));
+        assert_eq!(result, unknown("fan_on", "person"));
+        let result = validate(|pools, _| set(pools, "fan_on", &["{{ area }} {{ entity }}"]));
         assert_eq!(result, Ok(()));
     }
 

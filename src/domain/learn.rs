@@ -774,7 +774,6 @@ pub fn intent(entry: LearnedIntent) -> Option<Intent> {
         kind,
         examples: entry.examples,
         verbs: Vec::new(),
-        needs_speaker: false,
         optional: Vec::new(),
         service: entry.service,
         plugin: entry.plugin,
