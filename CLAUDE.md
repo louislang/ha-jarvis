@@ -25,7 +25,7 @@ Voice-controlled home automation for Home Assistant, written in Rust. `docs/spec
 12. The Codex GitHub app reviews each PR. Resolve every thread.
 13. Merge only with `just merge <pr>`: it checks that the PR head contains the head of `main`, every required check, every review thread, every check box, the title, the branch and the summary, then squash merges the PR (the bottom layer of a stack, a spec PR or a fix PR) at the inspected head commit. The commit message is the PR title, a blank line and the PR summary. Only one `just merge` runs at a time. Never add "Co-Authored-By" or any AI attribution. Phase 0 layers before `just merge` exists follow the bootstrap rule in `02-rules.md` section 7.1.
 14. Never skip the hooks (`--no-verify`). The pre-push hook refuses pushes to `main`. Before each commit, run `just lint` and the tests of the code that changed, so that failures show before CI.
-15. A PR that adds or changes a capability or a setup step updates `README.md` in the same PR. A spec PR does not change `README.md`.
+15. A PR that adds or changes a capability or a setup step updates `README.md` or the matching guide in `docs/guide/` in the same PR. A spec PR does not change `README.md` or `docs/guide/`.
 
 ## Required Checks
 
@@ -50,7 +50,7 @@ Voice-controlled home automation for Home Assistant, written in Rust. `docs/spec
 
 ## Code Rules
 
-- Rust stable, edition 2024. The other languages are Python, only in `train/`, the inline JavaScript of `src/adapters/review.html`, and the Jarvis add-on for Home Assistant: `repository.yaml` and the files of `addon/` (YAML, `Dockerfile`, `nginx` configuration, a start script of at most 10 lines, and a static page with no script), and the POSIX `sh` script `install.sh`. The add-on only proxies to Jarvis and has no Jarvis logic.
+- Rust stable, edition 2024. The other languages are Python, only in `train/`, the inline JavaScript of `src/adapters/review.html`, and the Jarvis add-on for Home Assistant: `repository.yaml` and the files of `addon/` (YAML, `Dockerfile`, `nginx` configuration, a start script of at most 10 lines, and a static page with no script), the POSIX `sh` script `install.sh`, and the `Dockerfile` and `compose.yaml` of the Jarvis image. The add-on only proxies to Jarvis and has no Jarvis logic.
 - Do not repeat code. Move shared code into one function.
 - Use a crate or a tool when one gives the function. Do not write your own version.
 - As few files as possible. A file has 500 lines or fewer where possible.

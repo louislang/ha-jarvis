@@ -26,7 +26,7 @@ You chose these rules (2026-12-23):
 
 The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the spec (decision 42), and so do the ports, the time limits, the thresholds, the model files, the Open-Meteo URL and the seed examples. The TV playback through Plezy on an Apple TV (decision 35) stays a requirement of the TV intents, not data of the house. `src/testing/house.json` does not change.
 
-**State.** No sub-phase adds a Quint model. Setup mode has one state change, the exit after a save, and the process manager starts Jarvis again. The settings split changes how files load and save, not a life cycle. No sub-phase adds a domain function, so no sub-phase adds a Verus proof. **Sub-phases.** The work has about 3400 lines, so the phase has 14 sub-phases of at most 400 lines each. This file has 27.1 (about 230 lines), 27.2 (220), 27.2b (250), 27.3 (240), 27.4 (320), 27.5 (350), 27.5b (300), 27.6 (150), 27.7 (80) and 27.8 (330). A spec PR has the limit of 400 lines too, so a second spec PR adds 27.9 Docker image (about 180 lines), 27.10 Clean-host check (120), 27.11 Install guides (330) and 27.11b Use guides (340).
+**State.** No sub-phase adds a Quint model. Setup mode has one state change, the exit after a save, and the process manager starts Jarvis again. The settings split changes how files load and save, not a life cycle. No sub-phase adds a domain function, so no sub-phase adds a Verus proof. **Sub-phases.** The work has about 3400 lines, so the phase has 14 sub-phases of at most 400 lines each: 27.1 (about 230 lines), 27.2 (220), 27.2b (250), 27.3 (240), 27.4 (320), 27.5 (350), 27.5b (300), 27.6 (150), 27.7 (80), 27.8 (340), 27.9 (180), 27.10 (120), 27.11 (330) and 27.11b (340). A spec PR has the limit of 400 lines too, so two spec PRs wrote this file.
 
 ---
 
@@ -294,7 +294,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 **Goal:** Install or upgrade Jarvis with one command. The script installs the release, the models and the System One model, and starts Jarvis in setup mode.
 
 - **Implements:** G17, G28. **Depends on:** 27.5b, 27.7.
-- **Files:** create `install.sh`. Modify `.github/workflows/release.yml`, `xtask/src/gates.rs`.
+- **Files:** create `install.sh`. Modify `.github/workflows/release.yml`, `xtask/src/gates.rs`, `README.md` (the install command, `CLAUDE.md` workflow item 15).
 
 **Model.**
 
@@ -306,7 +306,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
   3. It extracts the archive into the folder, over the old shipped files. The archive has no file of your settings or of the data, so they stay.
   4. It uses `just` and `uv` from `PATH`, or downloads their pinned versions with their SHA-256 into `bin/`.
   5. It runs `just models`. When `nvidia-smi -L` succeeds, it also runs `just fp16_models=<folder>/models/fp16 gpu-models`.
-  6. When `.venv` is missing, it makes it with Python 3.12 through `uv`. Then it runs `uv pip install --torch-backend auto ./train`.
+  6. When `.venv` is missing, it makes it with Python 3.12 through `uv`. `UV_PYTHON_INSTALL_DIR` is `<folder>/python`, because the user `jarvis` cannot read `/root`, and a new container keeps only the volume (sub-phase 27.9). Then it runs `uv pip install --torch-backend auto ./train`.
   7. When `jarvis.env` is missing, it writes it with the mode 600 and `JARVIS_WEB_TOKEN`: 64 hexadecimal characters from `/dev/urandom`. With no GPU, when `settings.toml` is missing, it writes the CPU keys of sub-phase 27.2.
   8. When `models/system-one/fixture/model.onnx` is missing, it runs `jarvis dataset` and `train/train.py` as `just fixture-model` does, with `--device cuda` or `--device cpu`.
   9. When `systemctl` is on `PATH`, it writes the unit `jarvis.service` (decision 46), gives the folder to `jarvis`, and runs `systemctl daemon-reload` and `systemctl enable --now jarvis`.
@@ -316,7 +316,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 
 The tests run on Linux. They run `install.sh` with a temporary folder, a temporary unit folder and `JARVIS_ARCHIVE` set to a fixture archive. Stub commands on `PATH` (`just`, `uv`, `systemctl`, `useradd`, `chown`, and `nvidia-smi` for the GPU) record their arguments. The fixture `jarvis` records its arguments.
 
-- AC-27.8-1: With no `nvidia-smi`, the folder has the archive files, and `jarvis.env` has the mode 600 and one `JARVIS_WEB_TOKEN` line with 64 hexadecimal characters. `settings.toml` has the CPU keys. The records have `just models` and no `gpu-models`, then `jarvis dataset`, `train.py` with `--device cpu`, and `systemctl enable --now jarvis`. The output has the setup code.
+- AC-27.8-1: With no `nvidia-smi`, the folder has the archive files, and `jarvis.env` has the mode 600 and one `JARVIS_WEB_TOKEN` line with 64 hexadecimal characters. `settings.toml` has the CPU keys. The stub `uv` records `UV_PYTHON_INSTALL_DIR` with `<folder>/python`. The records have `just models` and no `gpu-models`, then `jarvis dataset`, `train.py` with `--device cpu`, and `systemctl enable --now jarvis`. The output has the setup code.
 - AC-27.8-2: With an `nvidia-smi` that succeeds, the records have `gpu-models` and `train.py` with `--device cuda`, and the folder has no `settings.toml`.
 - AC-27.8-3: A second run with a fixture archive that has another `jarvis.toml` replaces `jarvis.toml`. `settings.toml`, `jarvis.env` and a file `jarvis.db` stay the same, byte for byte. The records have `systemctl stop jarvis` before the extract, and no second `jarvis dataset`.
 - AC-27.8-4: The unit has `User=jarvis`, `WorkingDirectory`, `EnvironmentFile` with `jarvis.env`, `LD_LIBRARY_PATH` and `ORT_DYLIB_PATH` of the folder, `Restart=on-failure` and `RestartForceExitStatus=75`.
@@ -327,6 +327,119 @@ The tests run on Linux. They run `install.sh` with a temporary folder, a tempora
 - P-27.8-3. Argument: steps 7 and 8 write only missing files, and the archive has no file of your settings or of the data (step 3).
 - P-27.8-1, P-27.8-2, P-27.8-4, P-27.8-5. Evidence: test.
 
+---
+
+### 27.9 Docker Image
+
+**Goal:** Publish a CUDA image and a CPU image of each release, and a compose file that runs one of them (decision 49). A host with Docker then installs and upgrades Jarvis with no install step on the host.
+
+- **Implements:** G17, G28. **Depends on:** 27.8.
+- **Files:** create `Dockerfile`, `compose.yaml`. Modify `.github/workflows/release.yml`, `xtask/src/gates.rs`, `README.md` (the Docker install, `CLAUDE.md` workflow item 15).
+
+**Model.**
+
+- `Dockerfile` has `ARG BASE` and `FROM ${BASE}`. It installs `curl`, `bzip2`, `perl` and `ca-certificates` with `apt-get`. It copies `jarvis.tar.gz` of the build folder to `/usr/local/share/jarvis.tar.gz`, and extracts its `install.sh` into `/usr/local/bin`.
+- It sets `JARVIS_ARCHIVE=/usr/local/share/jarvis.tar.gz`, `LD_LIBRARY_PATH=/opt/jarvis` and `ORT_DYLIB_PATH=/opt/jarvis/libonnxruntime.so`. It has `VOLUME /opt/jarvis`, `WORKDIR /opt/jarvis` and `EXPOSE 10700 10701`.
+- The start command is `sh -c` with `install.sh && set -a && . ./jarvis.env && set +a && exec ./jarvis serve jarvis.toml`. Thus each start installs or upgrades the volume (sub-phase 27.8), and a failed install does not start Jarvis. Setup mode, the setup code and the exit code 75 after a save are the same as on a host (sub-phase 27.5b).
+- `compose.yaml` has the services `cpu` and `gpu`, each with the profile of its name. Each has the image `ghcr.io/louislang/jarvis:<tag>-cpu` or `ghcr.io/louislang/jarvis:<tag>-cuda`, the ports `10700:10700` and `10701:10701`, the named volume `jarvis` on `/opt/jarvis`, and `restart: unless-stopped`. `<tag>` is the release tag, for example `v1.0.0`. Only `gpu` has `deploy.resources.reservations.devices` with `driver: nvidia`, `count: all` and `capabilities: [gpu]`.
+- The release workflow gets the job `image` with `needs: build`, `packages: write` and a matrix of two entries: `cuda` with `BASE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04`, and `cpu` with `BASE=ubuntu:24.04`. It downloads the Linux archive as `jarvis.tar.gz`, builds the image, logs in to `ghcr.io` with `GITHUB_TOKEN`, pushes `ghcr.io/<owner>/jarvis:<tag>-<entry>` and inspects its manifest, as the training image job did (sub-phase 3.10).
+- The `release` job gets `needs: image`. It writes the tag into `compose.yaml` as into `install.sh`, and attaches `compose.yaml` to the release.
+
+**Acceptance criteria.**
+
+- AC-27.9-1: The structure test finds in `Dockerfile` `ARG BASE`, `FROM ${BASE}`, the copy of `jarvis.tar.gz`, the extract of `install.sh`, `JARVIS_ARCHIVE`, `LD_LIBRARY_PATH`, `ORT_DYLIB_PATH`, `VOLUME /opt/jarvis` and `WORKDIR /opt/jarvis`.
+- AC-27.9-2: The gate test runs the start command of `Dockerfile` in a temporary folder. A stub `install.sh` on `PATH` writes `jarvis.env` with `HA_TOKEN=a`. The stub `jarvis` records the arguments `serve jarvis.toml` and `HA_TOKEN=a`. With a stub `install.sh` that fails, the stub `jarvis` records nothing.
+- AC-27.9-3: The structure test reads `compose.yaml`. The services `cpu` and `gpu` have their profiles, images, ports, volume and restart policy. Only `gpu` has the device reservation with `driver: nvidia`.
+- AC-27.9-4: The structure test finds in the release workflow the job `image` with its two matrix entries, `packages: write`, the build with `BASE`, and the push to `ghcr.io`. The `release` job has `needs: image`, the tag in the copy of `compose.yaml` and its upload.
+
+**Proofs.**
+
+- P-27.9-1 to P-27.9-4. Evidence: test.
+
+---
+
+### 27.10 Clean-Host Check
+
+**Goal:** Before each release, install the release in a new Ubuntu 24.04 container on the CPU, and check that Jarvis starts in setup mode and answers the setup page. A release then cannot publish an install that fails on a clean host.
+
+- **Implements:** G17, G28. **Depends on:** 27.9.
+- **Files:** modify `.github/workflows/release.yml`, `xtask/src/gates.rs`.
+
+**Model.**
+
+- The job `clean-host` runs on `ubuntu-latest` with `needs: build` and `timeout-minutes: 60`. It downloads the Linux archive as `jarvis.tar.gz` and builds the image of `Dockerfile` with `BASE=ubuntu:24.04`, as the `cpu` entry of `image` does. Thus the container is a clean Ubuntu 24.04 host, and its start runs `install.sh` on an empty volume.
+- It starts the container with `-p 10701:10701`. It runs `curl` on `http://127.0.0.1:10701/` with retries for up to 50 minutes. The start downloads the models, Python and `torch`, and trains the fixture model on the CPU before Jarvis listens.
+- The check passes when the page gives 200 with the field `ha_url`, a `POST` with the code `wrong` gives 403, and the log of the container has `setup mode: open`. At the end, the job prints the log of the container.
+- `image` gets `needs: clean-host`. Thus a failed check pushes no image, and `release` publishes no release.
+- A PR cannot run the check. The archive exists only in the `build` job of the release workflow. The start also downloads from the network, and the tests of `rust-test` use only local servers (`02-rules.md` section 6.2).
+- The GPU install has no job. The GPU runner hosts live Jarvis, and a check there stops the unit `jarvis`. Field log step 6 checks it.
+
+**Acceptance criteria.**
+
+- AC-27.10-1: The structure test finds in the job `clean-host` `needs: build`, the build of `Dockerfile` with `BASE=ubuntu:24.04`, the start with port 10701, and `curl` of `http://127.0.0.1:10701/` with retries. It also finds the checks of `ha_url`, of 403 for the code `wrong`, and of `setup mode: open` in the log.
+- AC-27.10-2: The job `image` has `needs: clean-host`, and the job `release` has `needs: image`.
+
+**Proofs.**
+
+- P-27.10-1, P-27.10-2. Evidence: test.
+
+---
+
+### 27.11 Install Guides
+
+**Goal:** Write the guides that take a new user from an empty host to a first voice request, and replace the Quickstart of `README.md` with links to them. A user then installs Jarvis from short guides, not from the specification.
+
+- **Implements:** G28. **Depends on:** 27.10.
+- **Files:** create `docs/guide/install.md`, `docs/guide/setup.md`, `docs/guide/satellites.md`, `docs/guide/addon.md`. Modify `README.md`, `xtask/src/gates.rs`.
+
+**Model.**
+
+- A guide PR is a sub-phase PR, not a spec PR. The docs-only rule (`02-rules.md` section 7.3) covers `docs/guide/`, but the PR also changes `xtask/src/gates.rs`, so `gpu-test` runs. A guide uses STE (`00-overview.md` section 0): numbered steps, one action in each step. The examples use `person.alex`, `homeassistant.local` and `<host>`, because the house-data texts of sub-phase 27.3 are not permitted.
+- `install.md`: the requirements (Linux x86-64, an optional NVIDIA GPU with its driver, HA with satellites, an OpenAI API key, and optionally Music Assistant, Plex and an MQTT broker). The install command of sub-phase 27.8 and its output. The Docker install: the NVIDIA container toolkit for the GPU, the download of `compose.yaml` from the latest release, `docker compose --profile gpu up -d` or `docker compose --profile cpu up -d`, and `docker compose logs` for the setup code. The upgrade: the same command, or a new `compose.yaml`. The files that an upgrade keeps (decision 44). Port 10700 only from the HA host (`01-architecture.md` section 10).
+- `setup.md`: the setup page URL and the setup code. Each field, and where to get its value: the long-lived access token of the HA profile, an OpenAI API key, the Plex token and an MQTT user. In Docker, the HA URL has the IP address of HA, because a container does not resolve `.local` names. Each failure line and its fix. The start in normal mode and the first training run (sub-phase 27.6).
+- `satellites.md`: the Wyoming integration with the host and port 10700. The Assist pipeline with Jarvis for speech-to-text, conversation and text-to-speech, and "Prefer handling commands locally" off. The pipeline and the area of each satellite. The presence sensors with a device class (decision 23) and the trackers of the people. The wake word "Hey Jarvis".
+- `addon.md`: the add-on repository, the install, the options `url` and `token` that the install prints, and "Show in sidebar". The Jarvis tab: the review, the marks, the person list of a request, the unmute and the clip sessions.
+- `README.md`: the Quickstart becomes the install command and a link to each guide of this sub-phase.
+
+**Acceptance criteria.**
+
+- AC-27.11-1: The structure test finds each guide of this sub-phase, and a link to each in `README.md`. `README.md` has no `## Quickstart`. Each relative link of `README.md` and of each `docs/guide/*.md` names a file of the repository.
+- AC-27.11-2: `README.md` and `docs/guide/install.md` have the install command of sub-phase 27.8. `install.md` has `docker compose --profile gpu up -d` and `docker compose --profile cpu up -d`.
+- AC-27.11-3: No `docs/guide/*.md` has a house-data text of sub-phase 27.3. The test fails for a copy of `setup.md` with `192.168.1.65`.
+
+**Proofs.**
+
+- P-27.11-1 to P-27.11-3. Evidence: test.
+
+---
+
+### 27.11b Use Guides
+
+**Goal:** Write the guides of daily use, and move the capability table out of `README.md`. `README.md` then has only what Jarvis is, the install command and the links to the guides.
+
+- **Implements:** G28. **Depends on:** 27.11.
+- **Files:** create `docs/guide/requests.md`, `docs/guide/timers.md`, `docs/guide/music-and-tv.md`, `docs/guide/settings.md`, `docs/guide/troubleshooting.md`. Modify `README.md`, `xtask/src/gates.rs`.
+
+**Model.**
+
+- The guides obey the rules of sub-phase 27.11. Each row of the capability table of `README.md` goes to one guide, and the examples use `person.alex`.
+- `requests.md`: the rows of the requests that are not music, TV or timers. How Jarvis learns: the marks, the training runs, the learned intents, the prefetch and the plugin requests.
+- `timers.md`: the helpers `timer.jarvis_1` to `timer.jarvis_5` with "Restore", the pipeline with `conversation.home_assistant` for the LED ring, the ring and "stop".
+- `music-and-tv.md`: Music Assistant, the speaker groups and shuffle. The TV: the Apple TV with Plezy and the HA Apple TV integration, the setting `tv` (sub-phase 27.3), and the Plex plugin with its URL and token.
+- `settings.md`: `settings.toml` over `jarvis.toml` (decision 44), the settings form and the rollback, the form of address, and `jarvis.env` with its variables (`01-architecture.md` section 9). An edit by hand and the restart: `systemctl restart jarvis` or `docker compose restart`. The status entity through MQTT, and `learn.plugin_requests`.
+- `troubleshooting.md`: the logs (`journalctl -u jarvis` and `docker compose logs`). The setup page refuses the peer or the code. The failure lines of the setup, and `.local` names in Docker. The down page of the Jarvis tab and `settings rolled back`. The CUDA provider (`nvidia-smi` and the container toolkit), a failed training run, and quiet audio (`asr.input_gain`).
+- `README.md`: what Jarvis is (its first two paragraphs of today), the install command, a link to each guide, and the part `## Development`.
+
+**Acceptance criteria.**
+
+- AC-27.11b-1: Each `docs/guide/*.md` of `01-architecture.md` section 8 exists, and `README.md` links each. `README.md` has at most 30 lines and no table.
+- AC-27.11b-2: `README.md` has no house-data text of sub-phase 27.3.
+- AC-27.11b-3: `docs/guide/settings.md` names each environment variable of `01-architecture.md` section 9.
+
+**Proofs.**
+
+- P-27.11b-1 to P-27.11b-3. Evidence: test.
+
 ## Field Log
 
 These steps are not tests and gate nothing.
@@ -335,3 +448,6 @@ These steps are not tests and gate nothing.
 2. After sub-phase 27.8, run `just release 0.2.0`, merge the PR, and push the tag `v0.2.0`. Make sure that the release has the notes and `install.sh`. Version 1.0.0 comes after the last sub-phase of the phase.
 3. On a second machine with Ubuntu 24.04 and no GPU, run the install command. Record the time. Open the setup page, give the HA URL, the HA token and the OpenAI key, and make sure that Jarvis starts again in normal mode. Add the Wyoming integration and a pipeline for the Office satellite. Install the add-on with the printed `url` and `token`. Say "Hey Jarvis, turn on the lights". On the second machine, save a field in the settings form. Run the install command again. Make sure that the field keeps its value.
 4. Upgrade the GPU host from 0.1.x. Stop the unit `jarvis`. Copy the data files (`01-architecture.md` section 8) and `models/system-one/` from the old folder to `/opt/jarvis`. Copy the tokens of the old environment file to `/opt/jarvis/jarvis.env` with the mode 600. Write `/opt/jarvis/settings.toml` from your settings: the `[address]` entries, `[plugins.plex]` with `url = "https://plex.lang.sh"`, `[mqtt]` with `url = "mqtt://192.168.1.128:1883"`, `tv = "media_player.living_room"` and `learn.plugin_requests`. These values come from your settings, never from the defaults. Then run the install command. Make sure that the settings form shows these values, the status entity is `online`, and the Office satellite answers.
+5. After the first release with sub-phase 27.9, open the package `jarvis` in the GitHub packages of the account. Make sure that it is public. A new package can be private, and then `docker compose` cannot pull it without a login.
+6. On the GPU host, install the NVIDIA container toolkit. Stop the unit `jarvis`. Download `compose.yaml` of the release, and run `docker compose --profile gpu up -d`. Make sure that the log shows the download of the fp16 files, a fixture training run with `--device cuda`, and `setup mode: open`. Give the setup page the IP address of HA, the tokens of `/opt/jarvis/jarvis.env` and the OpenAI key. Say "Hey Jarvis, turn on the office lights" on the Office satellite. Make sure that the log shows the CUDA execution provider. Then run `docker compose down -v`, and start the unit `jarvis` again.
+7. After sub-phase 27.11b, on the machine of step 3, remove `/opt/jarvis` and the unit `jarvis`. Install Jarvis again with `docker compose --profile cpu up -d`, and follow only `README.md` and the guides to the first voice request and a timer. Record each step that a guide does not make clear, and correct the guide in a fix PR.
