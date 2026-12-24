@@ -1140,12 +1140,13 @@ impl Conversation {
         catalog: &Catalog,
     ) -> Decision {
         let (cache, pools) = (self.queues.cache.borrow(), self.pools.load());
+        let rng = &mut self.rng.lock().expect("no lock holder panics");
         if self.is_clear(&prediction) {
             resume(&mut prediction, request.area.as_ref(), catalog, &cache);
-        }
-        let rng = &mut self.rng.lock().expect("no lock holder panics");
-        if let Some(decision) = self.playing(&prediction, request, catalog, &cache, &pools, rng) {
-            return decision;
+            let decision = Self::playing(&prediction, request, catalog, &cache, &pools, rng);
+            if let Some(decision) = decision {
+                return decision;
+            }
         }
         decide::decide(
             &prediction,
@@ -1158,11 +1159,10 @@ impl Conversation {
         )
     }
 
-    /// The decision of a clear shuffle intent on the player that plays now (`decide::on_playing`),
-    /// or of a clear `music_pause` on all players that play (`decide::on_all_playing`). `None` for
-    /// another prediction, or a `music_pause` whose area slot names no area and not the house.
+    /// The decision of a `music_pause` or shuffle prediction on all players that play
+    /// (`decide::on_all_playing`). `None` for another prediction, or an area slot that names no
+    /// area and not the house.
     fn playing(
-        &self,
         prediction: &Prediction,
         request: &Request,
         catalog: &Catalog,
@@ -1170,17 +1170,12 @@ impl Conversation {
         pools: &Pools,
         rng: &mut StdRng,
     ) -> Option<Decision> {
-        let (label, _) = prediction
-            .ranked
-            .first()
-            .filter(|_| self.is_clear(prediction))?;
+        let (label, _) = prediction.ranked.first()?;
         let intent = catalog.intent(label)?;
-        if intent.service.as_deref() == Some("media_player.shuffle_set") {
-            return Some(decide::on_playing(intent, request, cache, pools, rng));
-        }
         // By the name, because `tv_pause` has the same service.
-        let pause = intent.name == "music_pause";
-        pause.then(|| decide::on_all_playing(intent, prediction, request, cache, pools, rng))?
+        let all = intent.name == "music_pause"
+            || intent.service.as_deref() == Some("media_player.shuffle_set");
+        all.then(|| decide::on_all_playing(intent, prediction, request, cache, pools, rng))?
     }
 
     /// `prediction` with its Plex title matched against the title list (`retitled`), or
@@ -7444,16 +7439,18 @@ mod tests {
         Ok(())
     }
 
-    /// AC-22.2-2.
+    /// AC-26.5-2.
     #[tokio::test(start_paused = true)]
-    async fn ac_22_2_2_shuffle_off_prefers_the_room_then_the_latest() -> anyhow::Result<()> {
+    async fn ac_26_5_2_shuffle_off_changes_each_playing_speaker() -> anyhow::Result<()> {
         let (kitchen, office) = ("media_player.carson_kitchen", "media_player.carson_office");
         let playing = [(kitchen, 43_200), (office, 43_500)];
-        for (device, target) in [(Some(KITCHEN), kitchen), (None, office)] {
+        let mut call = shuffle_set(kitchen, false);
+        call.target.push(office.to_owned());
+        for device in [Some(KITCHEN), None] {
             let (handled, home) = commanded("shuffle_off", device, "playing", &playing).await?;
             assert_eq!(handled.text, "Shuffle is off.", "{device:?}");
             handled.after.expect("a call").await?;
-            assert_eq!(home.calls(), [shuffle_set(target, false)], "{device:?}");
+            assert_eq!(home.calls(), [call.clone()], "{device:?}");
         }
         Ok(())
     }
