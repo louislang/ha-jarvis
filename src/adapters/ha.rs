@@ -62,6 +62,9 @@ const EVENT_TYPES: [&str; 6] = [
 /// The deadline of a whole `assist` call, so that a slow HA cannot hold the mirror task for long.
 const ASSIST_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// The time between two pings.
+const PING_INTERVAL: Duration = Duration::from_secs(30);
+
 /// `Home` over the HA WebSocket API.
 pub struct HaHome<S> {
     /// The send half of the socket and the next request ID.
@@ -171,12 +174,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> HaHome<S> {
         C: Fn() -> F,
         F: Future<Output = io::Result<S>>,
     {
-        let ping = Duration::from_secs(config.ping_interval_s);
         let mut attempt: u32 = 0;
         loop {
             if let Ok(socket) = connect(connector(), &token, &config).await {
                 attempt = 0;
-                Self::serve(&home, socket, &events, ping).await;
+                Self::serve(&home, socket, &events).await;
             }
             time::sleep(delay(attempt)).await;
             attempt = attempt.saturating_add(1);
@@ -189,9 +191,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> HaHome<S> {
         stream::iter(receiver).flatten().boxed()
     }
 
-    /// Delivers each message, subscribes and pings every `ping` until the connection fails, then
-    /// fails each pending request.
-    async fn serve(home: &Weak<Self>, socket: WebSocketStream<S>, events: &Events, ping: Duration) {
+    /// Delivers each message, subscribes and pings until the connection fails, then fails each
+    /// pending request.
+    async fn serve(home: &Weak<Self>, socket: WebSocketStream<S>, events: &Events) {
         let (sink, stream) = socket.split();
         let Some(adapter) = home.upgrade() else {
             return;
@@ -202,7 +204,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> HaHome<S> {
         drop(adapter);
         let read = pin::pin!(Self::read(home, stream, events));
         // The subscriptions and the pings need the read loop for their results.
-        let control = Self::control(home, events, ping, subscribed);
+        let control = Self::control(home, events, subscribed);
         future::select(read, pin::pin!(control)).await;
         let Some(adapter) = home.upgrade() else {
             return;
@@ -225,7 +227,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> HaHome<S> {
     }
 
     /// Subscribes to [`EVENT_TYPES`], releases `subscribed`, gives `Reconnected`, then pings every
-    /// `interval`.
+    /// [`PING_INTERVAL`].
     ///
     /// # Errors
     ///
@@ -233,7 +235,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> HaHome<S> {
     async fn control(
         home: &Weak<Self>,
         events: &Events,
-        interval: Duration,
         subscribed: AsyncMutexGuard<'_, ()>,
     ) -> anyhow::Result<()> {
         let subscriptions = EVENT_TYPES.map(|kind| {
@@ -246,7 +247,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> HaHome<S> {
         drop(subscribed);
         events.unbounded_send(Event::Reconnected).ok();
         loop {
-            time::sleep(interval).await;
+            time::sleep(PING_INTERVAL).await;
             Self::send(home, json!({ "type": "ping" })).await?;
         }
     }

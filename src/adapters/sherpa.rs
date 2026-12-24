@@ -73,8 +73,6 @@ pub struct SherpaStt {
     max_utterance_ms: u64,
     /// The factor of each input sample before the VAD and both passes.
     input_gain: u16,
-    /// True when the second pass decodes with hotwords.
-    hotwords: bool,
     /// The `hotword_text` of the last `set_hotwords`.
     hotword_text: ArcSwap<String>,
 }
@@ -93,7 +91,6 @@ impl SherpaStt {
             min_silence: config.vad_min_silence_ms * u64::from(RATE) / 1000,
             max_utterance_ms: config.max_utterance_ms,
             input_gain: config.input_gain,
-            hotwords: config.hotwords,
             hotword_text: ArcSwap::default(),
         })
     }
@@ -151,11 +148,7 @@ fn second_pass(config: &AsrConfig, device: Device) -> anyhow::Result<Option<Offl
         model_config,
         ..OfflineRecognizerConfig::default()
     };
-    let _vocabulary = if config.hotwords {
-        Some(beam_search(config, dir, &mut recognizer_config)?)
-    } else {
-        None
-    };
+    let _vocabulary = beam_search(config, dir, &mut recognizer_config)?;
     let recognizer = OfflineRecognizer::create(&recognizer_config)
         .with_context(|| format!("cannot load the second-pass model in {}", dir.display()))?;
     Ok(Some(recognizer))
@@ -310,10 +303,10 @@ impl SpeechToText for SherpaStt {
             return Ok(None);
         };
         let text = self.hotword_text.load();
-        let stream = if self.hotwords && !text.is_empty() {
-            recognizer.create_stream_with_hotwords(&text)
-        } else {
+        let stream = if text.is_empty() {
             recognizer.create_stream()
+        } else {
+            recognizer.create_stream_with_hotwords(&text)
         };
         let wave = padded(samples, self.input_gain, self.max_utterance_ms)?;
         stream.accept_waveform(i32::from(RATE), &wave);
@@ -761,14 +754,10 @@ mod tests {
         }
     }
 
-    /// The `SherpaStt` of `jarvis.toml` on the CPU with the int8 files of both passes, `hotwords`
-    /// and the hotwords `phrases`.
-    fn int8_second_pass(hotwords: bool, phrases: &[String]) -> anyhow::Result<SherpaStt> {
-        let asr = AsrConfig {
-            hotwords,
-            ..int8(config()?.asr)
-        };
-        let stt = SherpaStt::try_new(&asr, Device::Cpu)?;
+    /// The `SherpaStt` of `jarvis.toml` on the CPU with the int8 files of both passes and the
+    /// hotwords `phrases`.
+    fn int8_second_pass(phrases: &[String]) -> anyhow::Result<SherpaStt> {
+        let stt = SherpaStt::try_new(&int8(config()?.asr), Device::Cpu)?;
         stt.set_hotwords(phrases);
         Ok(stt)
     }
@@ -1327,11 +1316,11 @@ mod tests {
         );
     }
 
-    /// AC-18.17-4.
+    /// AC-26.6-2.
     #[tokio::test]
-    async fn ac_18_17_4_without_hotwords_radiohead_is_two_words() -> anyhow::Result<()> {
+    async fn ac_26_6_2_without_hotwords_radiohead_is_two_words() -> anyhow::Result<()> {
         let audio = fakes::speech("play radiohead").await?;
-        let stt = int8_second_pass(false, &["Radiohead".to_owned()])?;
+        let stt = int8_second_pass(&[])?;
         assert_eq!(second_pass_text(&stt, &audio)?, "play radio head");
         Ok(())
     }
@@ -1352,7 +1341,7 @@ mod tests {
     async fn ac_18_17_6_house_hotwords_keep_the_request() -> anyhow::Result<()> {
         let request = "add dentist to my calendar for monday";
         let audio = fakes::speech(request).await?;
-        let stt = int8_second_pass(true, &house_names())?;
+        let stt = int8_second_pass(&house_names())?;
         assert_eq!(second_pass_text(&stt, &audio)?, request);
         Ok(())
     }

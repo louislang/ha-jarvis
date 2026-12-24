@@ -280,7 +280,6 @@ mod tests {
     fn plex(url: &str) -> anyhow::Result<Plex> {
         let config = PlexConfig {
             url: url.to_owned(),
-            token_env: "PLEX_TOKEN".to_owned(),
         };
         let clock = Arc::new(FakeClock(Timestamp::from_second(NOW)?));
         Plex::try_new(&config, "secret", clock)
