@@ -2943,8 +2943,8 @@ mod tests {
     use crate::testing::fakes::FakeLog;
     use crate::testing::fakes::FakePlugin;
     use crate::testing::fakes::FakeReasoner;
+    use crate::testing::fakes::FakeRowStore;
     use crate::testing::fakes::FakeStore;
-    use crate::testing::fakes::FakeTimerStore;
     use crate::testing::fakes::FakeTrainer;
     use crate::testing::fakes::FakeTts;
     use crate::testing::fakes::FakeVoiceEmbedder;
@@ -6384,7 +6384,7 @@ mod tests {
         predictions: Vec<Prediction>,
         entries: &[(&str, &str)],
         value: &str,
-    ) -> (Conversation, Arc<FakeTimerStore>) {
+    ) -> (Conversation, Arc<FakeRowStore<Timers>>) {
         let store = stored(entries);
         let (_cache, conversation) = desked(home, predictions, &store, value).await;
         (conversation, store)
@@ -6394,7 +6394,7 @@ mod tests {
     async fn desked(
         home: &Arc<FakeHome>,
         predictions: Vec<Prediction>,
-        store: &Arc<FakeTimerStore>,
+        store: &Arc<FakeRowStore<Timers>>,
         value: &str,
     ) -> (watch::Sender<StateCache>, Conversation) {
         let classifier = scripted(&[]);
@@ -6413,12 +6413,12 @@ mod tests {
     }
 
     /// A store with each name of `entries` on its helper.
-    fn stored(entries: &[(&str, &str)]) -> Arc<FakeTimerStore> {
-        let store = Arc::new(FakeTimerStore::default());
+    fn stored(entries: &[(&str, &str)]) -> Arc<FakeRowStore<Timers>> {
+        let store = Arc::new(FakeRowStore::default());
         let saved = entries
             .iter()
             .map(|(helper, name)| ((*helper).to_owned(), named(name, false)));
-        *store.timers.lock().expect("no test panics") = Timers {
+        *store.value.lock().expect("no test panics") = Timers {
             timers: saved.collect(),
             next: entries.len() as u64,
         };
@@ -6472,8 +6472,8 @@ mod tests {
     }
 
     /// The saved entry of `timer.jarvis_1`.
-    fn saved(store: &FakeTimerStore) -> Option<Timer> {
-        let saved = store.timers.lock().expect("no test panics");
+    fn saved(store: &FakeRowStore<Timers>) -> Option<Timer> {
+        let saved = store.value.lock().expect("no test panics");
         saved.timers.get(J1).cloned()
     }
 
@@ -6647,8 +6647,8 @@ mod tests {
         timer: Timer,
         end: TimerEnd,
     ) -> (watch::Sender<StateCache>, Conversation) {
-        let store = Arc::new(FakeTimerStore::default());
-        let saved = store.timers.lock();
+        let store: Arc<FakeRowStore<Timers>> = Arc::default();
+        let saved = store.value.lock();
         saved
             .expect("no test panics")
             .timers
@@ -6877,7 +6877,7 @@ mod tests {
     async fn noon(
         home: &Arc<FakeHome>,
         predictions: Vec<Prediction>,
-    ) -> anyhow::Result<(Conversation, Arc<FakeTimerStore>)> {
+    ) -> anyhow::Result<(Conversation, Arc<FakeRowStore<Timers>>)> {
         let (mut conversation, store) = timing(home, predictions, &[], "idle").await;
         conversation.two.clock = Arc::new(FakeClock("2026-11-22T12:00:00Z".parse()?));
         Ok((conversation, store))
@@ -7222,13 +7222,13 @@ mod tests {
 
     /// A store with "chicken" of the kitchen satellite on `timer.jarvis_1` and "pizza" of `office`
     /// on `pizza`.
-    fn kitchen_and_office(office: &str, pizza: &str) -> Arc<FakeTimerStore> {
+    fn kitchen_and_office(office: &str, pizza: &str) -> Arc<FakeRowStore<Timers>> {
         let store = stored(&[(J1, "chicken"), (pizza, "pizza")]);
         let timer = Timer {
             satellite: Some(office.to_owned()),
             ..named("pizza", false)
         };
-        let saved = store.timers.lock();
+        let saved = store.value.lock();
         saved
             .expect("no test panics")
             .timers

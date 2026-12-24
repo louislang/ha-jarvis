@@ -355,10 +355,8 @@ flowchart LR
     crate_ports --> crate_domain_feedback
     crate_ports --> crate_domain_learn
     crate_ports --> crate_domain_model
-    crate_ports --> crate_domain_mute
     crate_ports --> crate_domain_speaker
     crate_ports --> crate_domain_speech
     crate_ports --> crate_domain_state
-    crate_ports --> crate_domain_timers
     crate_ports --> crate_domain_training
 ```

@@ -81,7 +81,6 @@ use crate::domain::learn::LearnedIntent;
 use crate::domain::learn::LearnedStatus;
 use crate::domain::learn::PluginRequest;
 use crate::domain::model::Prediction;
-use crate::domain::mute::Mute;
 use crate::domain::mute::MuteRequest;
 use crate::domain::speaker::Person;
 use crate::domain::speech::Audio;
@@ -92,7 +91,6 @@ use crate::domain::state::ServiceCall;
 use crate::domain::state::Snapshot;
 use crate::domain::state::State;
 use crate::domain::state_cache::StateCache;
-use crate::domain::timers::Timers;
 use crate::domain::training::TrainingSet;
 use crate::ports::Assistant;
 use crate::ports::Change;
@@ -112,7 +110,6 @@ use crate::ports::Listening;
 use crate::ports::MediaLibrary;
 use crate::ports::ModelLoader;
 use crate::ports::Models;
-use crate::ports::MuteStore;
 use crate::ports::Muted;
 use crate::ports::Page;
 use crate::ports::Partial;
@@ -121,6 +118,7 @@ use crate::ports::PluginRequests;
 use crate::ports::Reasoner;
 use crate::ports::Refusal;
 use crate::ports::Review;
+use crate::ports::RowStore;
 use crate::ports::Setting;
 use crate::ports::SpeechToText;
 use crate::ports::Status;
@@ -128,7 +126,6 @@ use crate::ports::Step;
 use crate::ports::Store;
 use crate::ports::SttStream;
 use crate::ports::TextToSpeech;
-use crate::ports::TimerStore;
 use crate::ports::Title;
 use crate::ports::Tool;
 use crate::ports::Trainer;
@@ -156,10 +153,10 @@ pub(crate) fn timer_state(helper: &str, value: &str) -> State {
     serde_json::from_value(state).expect("a timer helper state")
 }
 
-/// A timer desk on an empty `FakeTimerStore`, with an empty view.
+/// A timer desk on an empty `FakeRowStore`, with an empty view.
 #[must_use]
 pub(crate) fn timer_desk() -> Arc<TimerDesk> {
-    let store = Arc::new(FakeTimerStore::default());
+    let store = Arc::new(FakeRowStore::default());
     Arc::new(futures::executor::block_on(TimerDesk::new(store, 0.85)))
 }
 
@@ -203,13 +200,13 @@ fn mute_desk(cache: &watch::Receiver<StateCache>) -> Arc<MuteDesk> {
     mute_desk_on(Arc::new(FakeHome::default()), clock, cache)
 }
 
-/// A mute desk on `home`, `clock`, `cache` and an empty `FakeMuteStore`.
+/// A mute desk on `home`, `clock`, `cache` and an empty `FakeRowStore`.
 pub(crate) fn mute_desk_on(
     home: Arc<dyn Home>,
     clock: Arc<dyn Clock>,
     cache: &watch::Receiver<StateCache>,
 ) -> Arc<MuteDesk> {
-    let store = Arc::new(FakeMuteStore::default());
+    let store = Arc::new(FakeRowStore::default());
     futures::executor::block_on(MuteDesk::new(home, clock, cache.clone(), store))
 }
 
@@ -1378,46 +1375,24 @@ impl<T: Clone + Send> Store<T> for FakeStore<T> {
     }
 }
 
-/// A `TimerStore` in memory that keeps the last saved table and can fail `save`.
+/// A `RowStore` in memory that keeps the last saved value and can fail `save`.
 #[derive(Default)]
-pub struct FakeTimerStore {
-    /// The last saved table.
-    pub timers: Mutex<Timers>,
+pub struct FakeRowStore<T> {
+    /// The last saved value.
+    pub value: Mutex<T>,
     /// True when `save` fails.
     pub fail: AtomicBool,
 }
 
 #[async_trait]
-impl TimerStore for FakeTimerStore {
-    async fn load(&self) -> anyhow::Result<Timers> {
-        Ok(lock(&self.timers).clone())
+impl<T: Clone + Send + Sync> RowStore<T> for FakeRowStore<T> {
+    async fn load(&self) -> anyhow::Result<T> {
+        Ok(lock(&self.value).clone())
     }
 
-    async fn save(&self, timers: &Timers) -> anyhow::Result<()> {
+    async fn save(&self, value: &T) -> anyhow::Result<()> {
         anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "no database");
-        *lock(&self.timers) = timers.clone();
-        Ok(())
-    }
-}
-
-/// A `MuteStore` in memory that keeps the last saved mutes and can fail `save`.
-#[derive(Default)]
-pub struct FakeMuteStore {
-    /// The last saved mutes.
-    pub mutes: Mutex<Vec<Mute>>,
-    /// True when `save` fails.
-    pub fail: AtomicBool,
-}
-
-#[async_trait]
-impl MuteStore for FakeMuteStore {
-    async fn load(&self) -> anyhow::Result<Vec<Mute>> {
-        Ok(lock(&self.mutes).clone())
-    }
-
-    async fn save(&self, mutes: &[Mute]) -> anyhow::Result<()> {
-        anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "no database");
-        *lock(&self.mutes) = mutes.to_vec();
+        *lock(&self.value) = value.clone();
         Ok(())
     }
 }

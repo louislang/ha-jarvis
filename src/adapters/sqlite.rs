@@ -1,4 +1,4 @@
-//! `InteractionLog`, `TimerStore`, `MuteStore` and `ClipStore` with SQLite.
+//! `InteractionLog`, `RowStore` of the timers and the mutes, and `ClipStore` with SQLite.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -14,6 +14,7 @@ use rusqlite::Row;
 use rusqlite::params;
 use rusqlite::types::FromSql;
 use rusqlite::types::FromSqlError;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::LogConfig;
@@ -30,9 +31,8 @@ use crate::ports::Clip;
 use crate::ports::ClipStore;
 use crate::ports::Filter;
 use crate::ports::InteractionLog;
-use crate::ports::MuteStore;
 use crate::ports::Page;
-use crate::ports::TimerStore;
+use crate::ports::RowStore;
 
 /// The migration steps of the schema. The step at index `n` moves the schema from version `n` to
 /// version `n + 1`.
@@ -181,17 +181,6 @@ impl SqliteLog {
             Ok(work(&connection)?)
         })
         .await?
-    }
-
-    /// The JSON record that `query` selects, or the default value when it selects no row.
-    async fn saved<T: DeserializeOwned + Default>(&self, query: &'static str) -> anyhow::Result<T> {
-        let record: Option<String> = self
-            .run(move |connection| connection.query_row(query, [], |row| row.get(0)).optional())
-            .await?;
-        Ok(match record {
-            Some(record) => serde_json::from_str(&record)?,
-            None => T::default(),
-        })
     }
 
     /// The interactions with their marks that `clauses` select with `values`.
@@ -367,29 +356,46 @@ impl InteractionLog for SqliteLog {
     }
 }
 
-#[async_trait]
-impl TimerStore for SqliteLog {
-    async fn load(&self) -> anyhow::Result<Timers> {
-        self.saved("SELECT record FROM timers WHERE id = 0").await
-    }
+/// A value that the row `id = 0` of its table keeps as JSON.
+trait Saved: Serialize + DeserializeOwned + Default + Send + Sync + 'static {
+    /// The table of the row.
+    const TABLE: &'static str;
+}
 
-    async fn save(&self, timers: &Timers) -> anyhow::Result<()> {
-        let replace = "INSERT OR REPLACE INTO timers (id, record) VALUES (0, ?1)";
-        self.execute(replace, (serde_json::to_string(timers)?,))
-            .await
-    }
+impl Saved for Timers {
+    const TABLE: &'static str = "timers";
+}
+
+impl Saved for Vec<Mute> {
+    const TABLE: &'static str = "mutes";
 }
 
 #[async_trait]
-impl MuteStore for SqliteLog {
-    async fn load(&self) -> anyhow::Result<Vec<Mute>> {
-        self.saved("SELECT record FROM mutes WHERE id = 0").await
+impl<T: Saved> RowStore<T> for SqliteLog {
+    async fn load(&self) -> anyhow::Result<T> {
+        let query = format!("SELECT record FROM {} WHERE id = 0", T::TABLE);
+        let record: Option<String> = self
+            .run(move |connection| {
+                connection
+                    .query_row(&query, [], |row| row.get(0))
+                    .optional()
+            })
+            .await?;
+        Ok(match record {
+            Some(record) => serde_json::from_str(&record)?,
+            None => T::default(),
+        })
     }
 
-    async fn save(&self, mutes: &[Mute]) -> anyhow::Result<()> {
-        let replace = "INSERT OR REPLACE INTO mutes (id, record) VALUES (0, ?1)";
-        self.execute(replace, (serde_json::to_string(mutes)?,))
-            .await
+    async fn save(&self, value: &T) -> anyhow::Result<()> {
+        let replace = format!(
+            "INSERT OR REPLACE INTO {} (id, record) VALUES (0, ?1)",
+            T::TABLE
+        );
+        let record = serde_json::to_string(value)?;
+        self.run(move |connection| connection.execute(&replace, (record,)))
+            .await?;
+        Ok(())
     }
 }
 
@@ -952,29 +958,6 @@ mod tests {
         }
     }
 
-    /// AC-19.8-1.
-    #[tokio::test]
-    async fn ac_19_8_1_new_adapter_loads_the_saved_table() -> anyhow::Result<()> {
-        let (log, folder) = log();
-        TimerStore::save(&log, &Timers::default()).await?;
-        TimerStore::save(&log, &timers()).await?;
-        let reopened = SqliteLog::open(&config(&folder))?;
-        assert_eq!(TimerStore::load(&reopened).await?, timers());
-        Ok(())
-    }
-
-    /// AC-19.8-2.
-    #[tokio::test]
-    async fn ac_19_8_2_timers_keep_the_interactions() -> anyhow::Result<()> {
-        let (log, _folder) = log();
-        assert_eq!(TimerStore::load(&log).await?, Timers::default());
-        log.append(interaction(7), None).await?;
-        TimerStore::save(&log, &timers()).await?;
-        assert_eq!(TimerStore::load(&log).await?, timers());
-        assert_eq!(log.list(Filter::All, PAGE).await?, [interaction(7)]);
-        Ok(())
-    }
-
     /// Timed mutes of the Kitchen and the Office satellites.
     fn mutes() -> Vec<Mute> {
         let mute = |satellite: &str, second: i64| Mute {
@@ -986,17 +969,19 @@ mod tests {
         vec![mute("kitchen", 1), mute("office", 2)]
     }
 
-    /// AC-20.9-1.
+    /// AC-26.3-1.
     #[tokio::test]
-    async fn ac_20_9_1_new_adapter_loads_the_saved_mutes() -> anyhow::Result<()> {
+    async fn ac_26_3_1_new_adapter_loads_the_saved_rows() -> anyhow::Result<()> {
         let (log, folder) = log();
-        assert_eq!(MuteStore::load(&log).await?, []);
+        let (table, saved): (Timers, Vec<Mute>) = (log.load().await?, log.load().await?);
+        assert_eq!((table, saved), (Timers::default(), Vec::new()));
         log.append(interaction(7), None).await?;
-        TimerStore::save(&log, &timers()).await?;
-        MuteStore::save(&log, &mutes()).await?;
+        log.save(&Timers::default()).await?;
+        log.save(&timers()).await?;
+        log.save(&mutes()).await?;
         let reopened = SqliteLog::open(&config(&folder))?;
-        assert_eq!(MuteStore::load(&reopened).await?, mutes());
-        assert_eq!(TimerStore::load(&reopened).await?, timers());
+        let (table, saved): (Timers, Vec<Mute>) = (reopened.load().await?, reopened.load().await?);
+        assert_eq!((table, saved), (timers(), mutes()));
         assert_eq!(reopened.list(Filter::All, PAGE).await?, [interaction(7)]);
         Ok(())
     }
@@ -1006,16 +991,16 @@ mod tests {
     async fn migrated() -> anyhow::Result<(SqliteLog, TempDir)> {
         let (log, folder) = log();
         log.append(interaction(7), None).await?;
-        TimerStore::save(&log, &timers()).await?;
-        MuteStore::save(&log, &mutes()).await?;
+        log.save(&timers()).await?;
+        log.save(&mutes()).await?;
         let downgrade = "DROP TABLE clips; PRAGMA user_version = 5";
         log.run(move |connection| connection.execute_batch(downgrade))
             .await?;
         let log = SqliteLog::open(&config(&folder))?;
         assert_eq!(version(&config(&folder).database)?, 6);
         assert_eq!(log.get(7).await?, Some(interaction(7)));
-        assert_eq!(TimerStore::load(&log).await?, timers());
-        assert_eq!(MuteStore::load(&log).await?, mutes());
+        let (table, saved): (Timers, Vec<Mute>) = (log.load().await?, log.load().await?);
+        assert_eq!((table, saved), (timers(), mutes()));
         Ok((log, folder))
     }
 

@@ -23,9 +23,9 @@ use crate::domain::state_cache;
 use crate::domain::state_cache::StateCache;
 use crate::ports::Clock;
 use crate::ports::Home;
-use crate::ports::MuteStore;
 use crate::ports::Muted;
 use crate::ports::Refusal;
+use crate::ports::RowStore;
 
 /// The longest wait for the hot cache to show the state of a mute switch call.
 pub const MUTE_WAIT: Duration = Duration::from_secs(5);
@@ -43,7 +43,7 @@ pub struct MuteDesk {
     /// True while a local training run holds the desk.
     held: watch::Sender<bool>,
     /// The store of the timed mutes.
-    store: Arc<dyn MuteStore>,
+    store: Arc<dyn RowStore<Vec<Mute>>>,
 }
 
 impl MuteDesk {
@@ -53,7 +53,7 @@ impl MuteDesk {
         home: Arc<dyn Home>,
         clock: Arc<dyn Clock>,
         cache: watch::Receiver<StateCache>,
-        store: Arc<dyn MuteStore>,
+        store: Arc<dyn RowStore<Vec<Mute>>>,
     ) -> Arc<Self> {
         let loaded = store.load().await.unwrap_or_else(|error| {
             tracing::warn!("the timed mutes did not load: {error:#}");
@@ -326,13 +326,13 @@ mod tests {
     use crate::testing::fakes;
     use crate::testing::fakes::FakeClock;
     use crate::testing::fakes::FakeHome;
-    use crate::testing::fakes::FakeMuteStore;
+    use crate::testing::fakes::FakeRowStore;
     use crate::testing::fakes::SetClock;
 
     /// A desk on a `FakeHome`, `store` and the hot cache `cache`, with the clock `second`s after
     /// the Unix epoch.
     async fn on_store(
-        store: &Arc<FakeMuteStore>,
+        store: &Arc<FakeRowStore<Vec<Mute>>>,
         cache: StateCache,
         second: i64,
     ) -> (Arc<FakeHome>, watch::Sender<StateCache>, Arc<MuteDesk>) {
@@ -396,7 +396,7 @@ mod tests {
     /// AC-20.9-2.
     #[tokio::test(start_paused = true)]
     async fn ac_20_9_2_a_new_desk_ends_the_stored_mute() -> anyhow::Result<()> {
-        let store = Arc::new(FakeMuteStore::default());
+        let store = Arc::new(FakeRowStore::default());
         let (_, cache, desk) = on_store(&store, StateCache::load(fakes::house()), 0).await;
         fakes::switch_kitchen(&cache, "on", 1);
         fakes::mute_kitchen(&desk, Some("ten minutes")).await?;
@@ -436,8 +436,8 @@ mod tests {
             end: Timestamp::from_second(600)?,
             updated: Timestamp::from_second(1)?,
         };
-        let store = Arc::new(FakeMuteStore::default());
-        store.mutes.lock().expect("no test panics").push(mute);
+        let store: Arc<FakeRowStore<Vec<Mute>>> = Arc::default();
+        store.value.lock().expect("no test panics").push(mute);
         let (home, cache, _desk) = on_store(&store, StateCache::default(), 3600).await;
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(home.calls(), []);
@@ -522,7 +522,7 @@ mod tests {
         home: &Arc<FakeHome>,
         clock: &Arc<SetClock>,
         cache: &watch::Sender<StateCache>,
-        store: &Arc<FakeMuteStore>,
+        store: &Arc<FakeRowStore<Vec<Mute>>>,
     ) -> Arc<MuteDesk> {
         let (home, clock, store) = (Arc::clone(home), Arc::clone(clock), Arc::clone(store));
         runtime.block_on(MuteDesk::new(home, clock, cache.subscribe(), store))
@@ -539,7 +539,7 @@ mod tests {
         /// The hot cache.
         cache: watch::Sender<StateCache>,
         /// The store of the timed mutes.
-        store: Arc<FakeMuteStore>,
+        store: Arc<FakeRowStore<Vec<Mute>>>,
         /// The desk.
         desk: Arc<MuteDesk>,
         /// The pools of the replies.
@@ -566,7 +566,7 @@ mod tests {
             let (runtime, home) = (paused(), Arc::new(FakeHome::default()));
             let clock = Arc::new(SetClock(Mutex::new(Timestamp::UNIX_EPOCH)));
             let (cache, _) = watch::channel(StateCache::load(fakes::house()));
-            let store = Arc::new(FakeMuteStore::default());
+            let store = Arc::new(FakeRowStore::default());
             let desk = open(&runtime, &home, &clock, &cache, &store);
             let mut driver = Self {
                 runtime,
