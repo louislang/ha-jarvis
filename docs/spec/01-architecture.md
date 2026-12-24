@@ -25,7 +25,7 @@ The Jarvis add-on (`addon/` and `repository.yaml`) is outside the layers too. It
 
 `adapters/mqtt.rs` publishes the status entity. The composition root starts it with a receiver of the status channel. No use case calls it, so it has no port.
 
-The training script (`train/`) is outside the layers. It is the only Python code. It reads a training set file and writes ONNX model files. Rust code does not import it. The process adapter starts it as a process on the GPU host. The RunPod adapter starts it on RunPod. `just fixture-model` starts it on the CPU.
+The training script (`train/`) is outside the layers. It is the only Python code. It reads a training set file and writes ONNX model files. Rust code does not import it. The process adapter starts it as a process on the GPU host. `just fixture-model` starts it on the CPU.
 
 Dependency rules:
 
@@ -46,7 +46,7 @@ Dependency rules:
                                    │        │                     │   VoiceProfiles ──▶ adapters/sherpa.rs
                                    │   ┌────▼──── app/ ─────────┐ │   Classifier ─────▶ adapters/onnx.rs
                                    │   │ conversation  speech   │─┼─▶ ModelLoader ────▶ adapters/onnx.rs
-                                   │   │ background  training   │ │   Trainer ────────▶ adapters/process.rs, runpod.rs ─▶ RunPod
+                                   │   │ background  training   │ │   Trainer ────────▶ adapters/process.rs
                                    │   │ review  plugins        │ │   Reasoner ───────▶ adapters/openai.rs ─▶ OpenAI
                                    │   └────┬───────────────────┘ │   InteractionLog ─▶ adapters/sqlite.rs
                                    │   ┌────▼──── domain/ ──────┐ │   Store<T> ───────▶ adapters/files.rs
@@ -79,7 +79,7 @@ All ports are in `src/ports.rs`. A port gets a method only in the phase that use
 | `VoiceProfiles` | Driven | `enroll`, `assign`, `similarities`, `sample_count` | `adapters/sherpa.rs` |
 | `Classifier` | Driven | `predict` | `adapters/onnx.rs` |
 | `ModelLoader` | Driven | `load` (gives a `Classifier` for a model folder) | `adapters/onnx.rs` |
-| `Trainer` | Driven | `train` (gives a model folder for a training set) | `adapters/process.rs` (local GPU) and `adapters/runpod.rs` (fallback) |
+| `Trainer` | Driven | `train` (gives a model folder for a training set) | `adapters/process.rs` |
 | `Reasoner` | Driven | `warm`, `answer` (gives steps: sentence, call, plugin, ask, done), `generate`, `paraphrase`, `embed`, `propose` | `adapters/openai.rs` |
 | `Plugin` | Driven | `tool`, `fetch` | One adapter for each remote API: `adapters/open_meteo.rs` (weather), `adapters/plex.rs` (new shows) |
 | `InteractionLog` | Driven | `append`, `update`, `list`, `get`, `audio`, `embedding`, `mark`, `marked`, `deferred`, `prune` | `adapters/sqlite.rs` |
@@ -129,7 +129,7 @@ Rules:
 3. `labels.json` in the model folder lists the labels and the tags in output order.
 4. When the top label is `unknown`, the top intent probability is less than `model.threshold`, or System One cannot act on the top intent, the request goes to System Two.
 5. The base model is `train.base_model`. The default is `sentence-transformers/all-MiniLM-L12-v2`, which has `model.safetensors`. The pinned `transformers` does not load a `pytorch_model.bin` with the pinned `torch` (CVE-2025-32434). It predicts in less than 15 ms on the CPU and in less than 5 ms on the GPU host.
-6. Real training runs use the GPU of the GPU host. When local training fails, they use a RunPod GPU. The training script runs on the CPU only for the fixture model and the script tests.
+6. Real training runs use the GPU of the GPU host. The training script runs on the CPU only for the fixture model and the script tests.
 
 ## 4. Request Flow
 
@@ -156,7 +156,7 @@ Satellite ◀──audio─────┘◀── AudioChunk... ────�
 9. **Request habits, not device habits.** Jarvis learns when people ask for what. Each spoken request counts in its bucket: the day type and the hour (phase 11). HA state changes and automations do not count, because native HA automations handle device schedules. Thus habits are not a model input, and they do not select entities or slot values. Request habits move work from System Two (slow and expensive) to System One (fast and cheap): before a usual time, Jarvis prepares the answer of the request (phase 14).
 10. **A habit fades.** Each day counts once for each request and bucket. The score halves each `habits.half_life_days`. A bucket is a usual time while its score is `habits.min_score` or more. With 14 and 2.0, a request on three days within 14 days is a habit on the day of the third request. Requests on two days are never a habit.
 11. **One joint model.** One model gives the intent probabilities and the slot tags. Thus one CPU pass per transcript gives all System One data. Clusters of the requests that System Two answers use OpenAI embeddings (sub-phase 14.1). These do not change when System One retrains, and the context does not change them.
-12. **Train locally first, with the full GPU.** The process adapter runs `train/train.py` on the GPU of the GPU host. A local run and live Jarvis never share the GPU. Jarvis does not announce a run. Before a local run, Jarvis mutes the microphones of the satellites that are not muted, stops answering and releases its model sessions. After the run, with success or an error, Jarvis loads them again, unmutes only the microphones that it muted, and answers again. Then it measures the new model (decision 13). When the local run fails (for example, CUDA out of memory), the training use case sends the same training set to the RunPod adapter. A RunPod run does not pause Jarvis or mute the satellites. Jarvis predicts with the ONNX model through `ort`. The Python script, the inline script of the page of the Jarvis tab and the files of the Jarvis add-on (decision 33) are the only non-Rust code. The training set file is the contract between Jarvis and the Python script.
+12. **Train locally, with the full GPU.** The process adapter runs `train/train.py` on the GPU of the GPU host. A local run and live Jarvis never share the GPU. Jarvis does not announce a run. Before a local run, Jarvis mutes the microphones of the satellites that are not muted, stops answering and releases its model sessions. After the run, with success or an error, Jarvis loads them again, unmutes only the microphones that it muted, and answers again. Then it measures the new model (decision 13). When the local run fails (for example, CUDA out of memory), the old model stays. Jarvis predicts with the ONNX model through `ort`. The Python script, the inline script of the page of the Jarvis tab and the files of the Jarvis add-on (decision 33) are the only non-Rust code. The training set file is the contract between Jarvis and the Python script.
 13. **Accept a model that is not clearly worse.** Jarvis assigns each example to the held-out set by a stable hash of its text. The context of each example also comes from a hash of its text, so a run on the same data builds the same set (sub-phase 13.12). Jarvis measures the old model and the new model on the same held-out set. Jarvis keeps the new model when its intent accuracy and its slot accuracy are each at most `train.margin` lower (sub-phase 13.13). Three runs on the same data, with new contexts in each run, gave a spread of 0.028 in intent accuracy and 0.016 in slot accuracy on 247 held-out examples. Thus the margins are 0.03 and 0.02. A clearly worse model stays far below them: a model of an earlier catalog gave 0.271 and 0.549 on the same set. When the training set has a label that the old model does not have, Jarvis measures both models only on the held-out examples whose labels the old model has, because the old model cannot give that intent (sub-phase 13.14). A new model that is worse on the other intents thus stays rejected. Jarvis keeps no best score across runs. Each run trains `train.base_model` from the start with a fixed seed, so a new model does not depend on the live model. Thus each accepted model is a normal run on the current data, at most one margin below the model that it replaces. A best score of an earlier held-out set does not compare with the current set: marks add requests that the model got wrong, so later sets give lower scores, and a stored best score would reject each later run.
 14. **Training trigger.** Jarvis counts changes since the last training run. At `train.min_changes`, Jarvis starts a run. A voice request starts a run at any count. Only one run occurs at a time. After each run, accepted or rejected, the count starts again from 0. When a release changes the intent names or the seed examples of the model in use, the next check starts a run at any count (sub-phase 13.15).
 15. **Speaker identification before the reply.** Jarvis calculates the voice embedding in a blocking task from the commit, so it runs while HA sends the transcript. For a voice request, `handle` waits for the identification with the voice before it decides, so each reply and each System Two answer addresses the speaker that the voice identifies. A typed request uses presence and proximity only (sub-phase 15.9d).
@@ -243,8 +243,7 @@ With `vad_threshold = 0.65`, the GPU host measures a p95 of 213 ms for the fan c
 | `ort` (features `load-dynamic`, `cuda`), `tokenizers` | Adapter | System One model prediction and the Supertonic-3 TTS graphs with ONNX Runtime (CUDA or CPU execution provider). Tokenizer from `tokenizer.json`. |
 | `rand_distr` | Adapter | Seeded normal noise of the Supertonic-3 latent (`StandardNormal`). |
 | `unicode-normalization` | Adapter | NFKD of the TTS text before the Supertonic-3 indexer, and of the hotwords. |
-| `reqwest` | Adapter | RunPod serverless REST API. Open-Meteo forecast API (features `json`, `query`). Plex server API. |
-| `object_store` (feature `aws`) | Adapter | RunPod network volume through its S3-compatible API. |
+| `reqwest` | Adapter | Open-Meteo forecast API (features `json`, `query`). Plex server API. |
 | `async-openai` | Adapter | OpenAI Responses API: streaming, tools, structured output, `previous_response_id`. |
 | `rusqlite` (feature `bundled`) | Adapter | Interaction log database. |
 | `axum` | Adapter | Web page and API of the Jarvis tab. |
@@ -253,7 +252,7 @@ With `vad_threshold = 0.65`, the GPU host measures a p95 of 213 ms for the fan c
 | `rumqttd` (dev) | Adapter tests | In-process MQTT broker for the tests of `adapters/mqtt.rs`. |
 | `hound` | Adapter | WAV encode for audio playback. |
 | `toml`, `tempfile` | Adapter, root | File stores with atomic write. Configuration. The BPE vocabulary file of the second pass. |
-| `wiremock` (dev) | Adapter tests | Mock OpenAI, RunPod, Open-Meteo and Plex servers. |
+| `wiremock` (dev) | Adapter tests | Mock OpenAI, Open-Meteo and Plex servers. |
 | `rubato` (dev) | Test | Resample TTS audio from 44.1 kHz to 16 kHz in `speech(text)`. |
 | `cargo-llvm-cov` (tool) | — | Coverage gate. |
 | `rust-code-analysis-cli` (tool) | — | Cyclomatic complexity, Halstead and Python function length metrics. `xtask complexity` reads its JSON output. |
@@ -275,7 +274,7 @@ With `vad_threshold = 0.65`, the GPU host measures a p95 of 213 ms for the fan c
 
 Python packages for `train/` (pinned in `train/pyproject.toml`):
 
-- Runtime: `torch`, `transformers`, `onnx`, `onnxruntime`, `runpod`.
+- Runtime: `torch`, `transformers`, `onnx`, `onnxruntime`.
 - Development (`dev` extra): `pytest`, `pytest-cov`, `ruff`, `mypy`, `vulture`, `interrogate`.
 
 Jarvis does not use the `wyoming` crate. Version 0.2.1 turns on the `serde_json` feature `arbitrary_precision` for the whole build, and then a template no longer reads an HA number as a number (AC-4.5d-1). `adapters/wyoming.rs` reads the event type as a string and defines the data of each event that Jarvis uses with `serde`.
@@ -302,7 +301,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `.github/workflows/ci.yml` | — | The required checks for each push and PR. | 0.1 |
 | `.github/pull_request_template.md` | — | The PR description template. | 0.5 |
 | `.github/actionlint.yaml` | — | The `actionlint` configuration: the label `gpu` of the self-hosted runner. | 0.13 |
-| `.github/workflows/release.yml` | — | Release binaries, `install.sh` and the training image for each `v*` tag, after the version check. | 0.14 |
+| `.github/workflows/release.yml` | — | Release binaries and `install.sh` for each `v*` tag, after the version check. | 0.14 |
 | `install.sh` | — | The install and upgrade script (decision 46). | 27.8 |
 | `xtask/Cargo.toml` | Tools | The `xtask` crate. | 0.1 |
 | `xtask/src/main.rs` | Tools | Command line: `complexity`, `pr-size`, `rules`, `diagram`, `merge`, `guard-push`. | 0.1 |
@@ -319,7 +318,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `intents.toml` | — | Intent catalog with seed examples. | 3.2 |
 | `responses.toml` | — | The source response pools. You edit it. Jarvis reads it and does not write it. | 4.1 |
 | `train/pyproject.toml` | Training | Pinned Python packages and the configuration of `ruff`, `mypy`, `pytest`, `coverage`, `vulture` and `interrogate`. | 3.5 |
-| `train/train.py` | Training | Training set load, fine-tune, ONNX export, RunPod handler. | 3.5 |
+| `train/train.py` | Training | Training set load, fine-tune, ONNX export. | 3.5 |
 | `train/test_train.py` | Training | `pytest` tests for `train.py`. | 3.5 |
 | `train/Dockerfile` | Training | The RunPod worker image. | 3.10 |
 | `quint/cache_sync.qnt` | Model | Hot cache and HA state. | 2.6 |
@@ -327,7 +326,7 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `quint/commit.qnt` | Model | Commit policy. | 6.4 |
 | `quint/backfill.qnt` | Model | Response backfill. | 8.3 |
 | `quint/dialog.qnt` | Model | Dialogs. | 10.1 |
-| `quint/training.qnt` | Model | Training trigger, run, pause, accept and fallback. | 13.4 |
+| `quint/training.qnt` | Model | Training trigger, run, pause and accept. | 13.4 |
 | `quint/learned.qnt` | Model | Learned intent lifecycle, approval and plugin requests. | 14.3 |
 | `quint/prefetch.qnt` | Model | Prefetch window, refresh, freshness and side effects. | 14.8 |
 | `quint/speaker.qnt` | Model | Speaker identification and enrollment. | 15.5 |
@@ -501,18 +500,6 @@ margin = { intent = 0.03, slots = 0.02 } # The largest drop of each held-out acc
 paraphrases = 50
 unknown_paraphrases = 300
 python = ".venv/bin/python"
-
-# Optional. Without this section, Jarvis has no training fallback.
-[train.runpod]
-api_key_env = "RUNPOD_API_KEY"
-endpoint_id = "your-endpoint-id"
-volume_id = "your-volume-id"
-s3_endpoint = "https://s3api-eu-ro-1.runpod.io"
-s3_region = "EU-RO-1"
-s3_key_env = "RUNPOD_S3_KEY"
-s3_secret_env = "RUNPOD_S3_SECRET"
-poll_s = 30
-timeout_min = 60
 
 [learn]
 file = "learned.toml"
@@ -728,7 +715,6 @@ Training set file (the contract between Jarvis and `train/train.py`):
 | GPU host (self-hosted runner `gpu`) | Linux x86-64, RTX 2060 6 GB | `cuda` | First pass: Nemotron Speech Streaming EN 0.6B, 160 ms, fp16. Second pass: Parakeet Unified EN 0.6B offline, fp16. | Runs Jarvis. Runs local training while Jarvis pauses. |
 | Test machine | macOS x86-64 (Intel MacBook Pro) | `cpu` | First pass: Nemotron Speech Streaming EN 0.6B, 160 ms, int8. No second pass. | Development. Runs the pre-commit hook (without `rust-test`, `bench` and `gpu-test`). |
 | CI | `ubuntu-latest` | `cpu` | First pass: Nemotron Speech Streaming EN 0.6B, 160 ms, int8. No second pass. | `just check`. |
-| RunPod | RunPod serverless | GPU | — | Training fallback. |
 | HA host | Home Assistant OS with the Supervisor | — | — | Runs HA, the Jarvis add-on and the MQTT broker (Mosquitto add-on). |
 
 The GPU host runs Jarvis as the systemd unit `jarvis` of the install script: `jarvis serve jarvis.toml` in `/opt/jarvis` (decision 46). `jarvis.env` holds the tokens. The unit sets `ORT_DYLIB_PATH`, which points to the `libonnxruntime` in the folder, and `LD_LIBRARY_PATH`, which points to the folder (sub-phase 6.1). Port 10700 (Wyoming) has no authentication, so the host firewall accepts it only from the HA host. Port 10701 (web) needs the token of `JARVIS_WEB_TOKEN`. The unit has `RestartForceExitStatus=75`: Jarvis exits with code 75 after a save of the settings form and after a failed or crashed first start with the new settings, and systemd then starts it again (sub-phases 12.9f and 12.9i). Other exit codes do not restart it, so the restarts do not loop.
@@ -746,7 +732,7 @@ VRAM budget of live Jarvis on the GPU host (6 GB). A local training run does not
 | Reserve (not usable on a 6 GB card) | 0.5 GB |
 | **Total** | **5.8 GB** |
 
-The model budgets assume fp16 weights. The GPU host does not run the int8 STT models, because ONNX Runtime runs their int8 operators on the CPU (sub-phase 6.6c). Each fp16 STT session takes about 1.2 GB with the CUDA option `arena_extend_strategy=kSameAsRequested`, and about 2.1 GB with the default arena. With this option on both STT sessions, the measured peak of both STT passes, the System One model and the int8 sherpa-onnx TTS is 3.57 GB (5.23 GB with the default arena). The fp32 TTS of sub-phases 9.3 and 9.3b, with one session set for each input length, takes 1694 MiB alone on the GPU host. That figure has its own CUDA context, which the context row counts, so the TTS row has 1.2 GB. The new TTS takes about 1.05 GB more than the int8 TTS, so the peak becomes about 4.6 GB to 4.7 GB. AC-9.3c-2 measures it. The usable budget is 5.5 GB. GPU host tests measure the real peak and check that each model runs on the CUDA execution provider (AC-3.12b-3, AC-6.1-3, AC-6.2-5, AC-6.6c-4, AC-6.7-5, AC-15.3-7). Before a local run, Jarvis releases its model sessions, and it loads them again after the run (decision 12, sub-phase 13.10e). Thus during the run, the usable 5.5 GB has the CUDA context of the Jarvis process (0.5 GB), the CUDA context of the training process (0.5 GB) and the PyTorch memory of the run. The process trainer limits the PyTorch memory to `train.max_vram_gb` (`torch.cuda.set_per_process_memory_fraction`), 4.5 GB. If a local run fails with "CUDA out of memory", the run moves to RunPod (decision 12).
+The model budgets assume fp16 weights. The GPU host does not run the int8 STT models, because ONNX Runtime runs their int8 operators on the CPU (sub-phase 6.6c). Each fp16 STT session takes about 1.2 GB with the CUDA option `arena_extend_strategy=kSameAsRequested`, and about 2.1 GB with the default arena. With this option on both STT sessions, the measured peak of both STT passes, the System One model and the int8 sherpa-onnx TTS is 3.57 GB (5.23 GB with the default arena). The fp32 TTS of sub-phases 9.3 and 9.3b, with one session set for each input length, takes 1694 MiB alone on the GPU host. That figure has its own CUDA context, which the context row counts, so the TTS row has 1.2 GB. The new TTS takes about 1.05 GB more than the int8 TTS, so the peak becomes about 4.6 GB to 4.7 GB. AC-9.3c-2 measures it. The usable budget is 5.5 GB. GPU host tests measure the real peak and check that each model runs on the CUDA execution provider (AC-3.12b-3, AC-6.1-3, AC-6.2-5, AC-6.6c-4, AC-6.7-5, AC-15.3-7). Before a local run, Jarvis releases its model sessions, and it loads them again after the run (decision 12, sub-phase 13.10e). Thus during the run, the usable 5.5 GB has the CUDA context of the Jarvis process (0.5 GB), the CUDA context of the training process (0.5 GB) and the PyTorch memory of the run. The process trainer limits the PyTorch memory to `train.max_vram_gb` (`torch.cuda.set_per_process_memory_fraction`), 4.5 GB. If a local run fails with "CUDA out of memory", the old model stays (decision 12).
 
 The GPU host needs the NVIDIA driver, CUDA 12, cuDNN 9, and a Python 3.12 virtual environment in `.venv`. The host has only Python 3.14, so `uv` installs Python 3.12:
 
@@ -812,7 +798,7 @@ Each model has state variables, actions and named invariants. `02-rules.md` sect
 | `commit.qnt` | Commit policy and VAD | `domain/speech.rs` | `CommitOnlyWhenAllowed`, `NoLateCommit`, `NoCommitDuringSpeech` |
 | `backfill.qnt` | Backfill | `app/background.rs` | `OneBackfillPerPool`, `PoolsChangeOnlyOnSuccess` |
 | `dialog.qnt` | Dialogs and deferred jobs | `domain/dialog.rs`, `app/conversation.rs` | `TurnLimit`, `NoCallAfterCancel` |
-| `training.qnt` | Training | `domain/training.rs`, `app/training.rs` | `OneRun`, `SwapWithinMargin`, `CountResetsAfterRun`, `FailureKeepsModel`, `FallbackOnce`, `PauseOnlyLocal` |
+| `training.qnt` | Training | `domain/training.rs`, `app/training.rs` | `OneRun`, `SwapWithinMargin`, `CountResetsAfterRun`, `FailureKeepsModel`, `PauseOnlyLocal` |
 | `learned.qnt` | Learned intents | `domain/learn.rs`, `app/background.rs` | `ServiceNeedsApproval`, `NoReproposal`, `ActivationCountsOnce`, `OneRequestPerCluster` |
 | `prefetch.qnt` | Prefetch | `domain/learn.rs`, `app/background.rs` | `NoCallFromPrefetch`, `ServedAnswerIsFresh`, `PrefetchOnlyInWindow`, `NoEarlyRefresh` |
 | `speaker.qnt` | Speaker identification and voice assignment | `domain/speaker.rs`, `app/review.rs` | `SpeakerIsCandidate`, `NoVoiceOnlyEnrollment`, `ProfilesBounded`, `PickWins` |
