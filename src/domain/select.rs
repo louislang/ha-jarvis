@@ -1246,11 +1246,8 @@ mod tests {
     fn intent(name: &str) -> Intent {
         let catalog: Catalog =
             toml::from_str(include_str!("../../intents.toml")).expect("intents.toml is a catalog");
-        catalog
-            .intents
-            .into_iter()
-            .find(|intent| intent.name == name)
-            .unwrap_or_else(|| panic!("intents.toml has no intent {name}"))
+        let intent = catalog.intent(name).cloned();
+        intent.unwrap_or_else(|| panic!("intents.toml has no intent {name}"))
     }
 
     /// The entity IDs that `intent` selects in `area` of `snapshot`.
