@@ -186,6 +186,22 @@ diagram:
 merge pr:
     cargo run -p xtask -- merge {{ pr }}
 
+# Open the release PR of `version`: a branch from `origin/main` with `version` in `Cargo.toml`, `Cargo.lock` and the add-on.
+release version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    git fetch origin main
+    git switch -c release-{{ version }} origin/main
+    sed -i.old 's/^version = ".*"$/version = "{{ version }}"/' Cargo.toml
+    sed -i.old 's/^version: .*$/version: {{ version }}/' addon/config.yaml
+    rm Cargo.toml.old addon/config.yaml.old
+    cargo update --workspace
+    git commit --quiet --all -m "Release: {{ version }}"
+    git push --set-upstream origin release-{{ version }}
+    summary="Sets the version of \`Cargo.toml\` and of the add-on to {{ version }}. The tag \`v{{ version }}\` then publishes the release."
+    checks=$(sed -n '/^## Checks/,$p' .github/pull_request_template.md)
+    gh pr create --base main --title "Release: {{ version }}" --body "$(printf '## Summary\n\n%s\n\n## Changes\n\n- The version %s.\n\n%s\n' "$summary" "{{ version }}" "$checks")"
+
 # Lint the workflows.
 workflow-lint:
     actionlint

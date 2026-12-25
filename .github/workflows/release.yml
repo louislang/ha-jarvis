@@ -26,6 +26,11 @@ jobs:
       ARCHIVE: jarvis-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
     steps:
       - uses: actions/checkout@v7
+      # The tag names the version of `Cargo.toml` and of the add-on (decision 48).
+      - id: version
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)"
+          test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version: //p' addon/config.yaml)"
       - uses: extractions/setup-just@v4
         with:
           just-version: "1.59.0"
@@ -60,9 +65,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The notes read the commits since the previous tag.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
+      # One line for each squash commit after the previous tag, without the spec and release PRs.
+      - id: notes
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
+          for commit in $(git rev-list --reverse "$previous..HEAD"); do
+            title=$(git log -1 --format=%s "$commit")
+            case "$title" in Spec:* | Release:*) continue ;; esac
+            echo "- **$title**: $(git log -1 --format=%b "$commit" | sed '/^$/d' | paste -sd ' ' -)"
+          done > notes.md
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" jarvis-*.tar.gz --repo "$GITHUB_REPOSITORY"
+        run: gh release create "$GITHUB_REF_NAME" jarvis-*.tar.gz --repo "$GITHUB_REPOSITORY" --notes-file notes.md
