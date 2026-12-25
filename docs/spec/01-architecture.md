@@ -332,7 +332,6 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `train/pyproject.toml` | Training | Pinned Python packages and the configuration of `ruff`, `mypy`, `pytest`, `coverage`, `vulture` and `interrogate`. | 3.5 |
 | `train/train.py` | Training | Training set load, fine-tune, ONNX export. | 3.5 |
 | `train/test_train.py` | Training | `pytest` tests for `train.py`. | 3.5 |
-| `train/Dockerfile` | Training | The RunPod worker image. | 3.10 |
 | `quint/cache_sync.qnt` | Model | Hot cache and HA state. | 2.6 |
 | `quint/announce.qnt` | Model | Filler and announce order. | 4.7 |
 | `quint/commit.qnt` | Model | Commit policy. | 6.4 |
