@@ -79,13 +79,10 @@ module trainingOf {
   import training.* from "./training"
   export training.*
 
-  /// The current attempt gives a model of accuracy `a`.
-  action done(a: int): bool = if (runState == Local) localDone(a) else runpodDone(a)
-
   /// The instance does not change.
   action unchanged = all {
-    RUNPOD' = RUNPOD, changes' = changes, during' = during, stale' = stale, runState' = runState, paused' = paused, starts' = starts,
-    ends' = ends, modelAcc' = modelAcc, prevAcc' = prevAcc, swaps' = swaps, attempts' = attempts, lastAction' = lastAction,
+    changes' = changes, during' = during, stale' = stale, runState' = runState, paused' = paused, starts' = starts,
+    ends' = ends, modelAcc' = modelAcc, prevAcc' = prevAcc, swaps' = swaps, lastAction' = lastAction,
   }
 }
 
@@ -187,14 +184,14 @@ module composed {
   /// No started request is `Listening` or `Handling`, so training can pause Jarvis.
   val quiet = jarvis::REQUESTS.forall(r => not(jarvis::isIn(r, Set(jarvis::Listening, jarvis::Handling))))
 
-  /// The lifecycle of `jarvis.qnt`, each component at its start, and a configured RunPod fallback.
+  /// The lifecycle of `jarvis.qnt` and each component at its start.
   action init = all {
     jarvis::init,
     held' = jarvis::REQUESTS.mapBy(_ => NONE),
     work' = jarvis::REQUESTS.mapBy(_ => Calls),
     heard' = jarvis::REQUESTS.mapBy(_ => 0),
     all { commit1::init, commit2::init, commit3::init, queue1::init, queue2::init },
-    all { dialogs::init, training::initRunPod, learned::init, prefetches::init },
+    all { dialogs::init, training::init, learned::init, prefetches::init },
   }
 
   /// A user starts request `r`, unless training paused Jarvis.
@@ -305,11 +302,11 @@ module composed {
     withQueues(if (jarvis::sat(r) == "s1") all { queue1::play(local(r)), queue2::unchanged } else all { queue1::unchanged, queue2::play(local(r)) }),
   }
 
-  /// The training attempt gives a model of accuracy `a` that is not worse, and makes version `v` active.
+  /// The local run gives a model of accuracy `a` that is not worse, and makes version `v` active.
   action swap(v: jarvis::VERSION, a: int): bool = all {
     a >= training::modelAcc,
     jarvis::swap(v),
-    withTraining(training::done(a)),
+    withTraining(training::localDone(a)),
   }
 
   /// Time advances. The dialogs time out, and each playing announce ends.
@@ -328,11 +325,8 @@ module composed {
   /// A new action mark.
   action change = all { keepLifecycle, withTraining(training::change) }
 
-  /// The local attempt fails.
+  /// The local run fails.
   action localFail = all { keepLifecycle, withTraining(training::localFail) }
-
-  /// The RunPod attempt fails.
-  action runpodFail = all { keepLifecycle, withTraining(training::runpodFail) }
 
   /// System Two proposes an entry for cluster `c`.
   action propose(c: str, suitable: bool): bool = withLearned(learned::propose(c, suitable))
@@ -373,7 +367,7 @@ module composed {
     swap(v, a),
     tick,
     any {
-      autoStart, voiceStart, change, localFail, runpodFail,
+      autoStart, voiceStart, change, localFail,
       nondet c = learned::CLUSTERS.oneOf()
       nondet suitable = Bool.oneOf()
       any { propose(c, suitable), approve(c), reject(c), writeRequest(c), failWrite(c) },

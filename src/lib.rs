@@ -2291,7 +2291,7 @@ fn recorder(
 }
 
 /// The training trigger of `config` with the backoff `train.failure_backoff_s`, the process
-/// trainer and no `RunPod` trainer, the ONNX loader, the stores of `train.state`,
+/// trainer, the ONNX loader, the stores of `train.state`,
 /// `train.generated` and `learn.file`, the system time, `reasoner`, `log`, `catalog`, the hot
 /// cache `cache`, the house `home` and the mute desk `mutes`, the live models `models`, whose
 /// classifier the run swaps, and `stop`, which gets the error text of a failed `restore`. The run
@@ -2315,7 +2315,6 @@ fn trigger(
         state: Arc::new(FileStore::try_new(train.state.clone())?),
         log: Arc::clone(log),
         trainer: Arc::new(process_trainer(config)),
-        runpod: None,
         loader: Arc::new(OnnxLoader),
         classifier: Arc::clone(models.classifier()),
         catalog: Arc::clone(catalog),

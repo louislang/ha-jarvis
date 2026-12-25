@@ -214,8 +214,6 @@ pub struct Training {
     pub log: Arc<dyn InteractionLog>,
     /// The local trainer.
     pub trainer: Arc<dyn Trainer>,
-    /// The `RunPod` trainer, which trains after an error of the local trainer.
-    pub runpod: Option<Arc<dyn Trainer>>,
     /// Opens the new model folder.
     pub loader: Arc<dyn ModelLoader>,
     /// The classifier of the conversation.
@@ -264,27 +262,10 @@ impl Training {
             ..set
         };
         let run_id = started.strftime("%Y%m%d-%H%M%S").to_string();
-        let dir = self.train(&run_id, &upload).await?;
+        let dir = self.paused(&run_id, &upload).await??;
         let new = self.loader.load(&dir, self.config.device).await?;
         let accepted = self.acceptable(new.as_ref(), held, &run_id).await?;
         self.finish(started, &run_id, &dir, accepted.then_some(new))
-    }
-
-    /// The model folder of `set` from the local trainer, or after its error from the `RunPod`
-    /// trainer when it is set.
-    ///
-    /// # Errors
-    ///
-    /// Both trainers fail, or `restore` fails.
-    async fn train(&self, run_id: &str, set: &TrainingSet) -> anyhow::Result<PathBuf> {
-        let local = self.paused(run_id, set).await?;
-        match (local, &self.runpod) {
-            (Err(error), Some(runpod)) => {
-                tracing::warn!("the local training failed, so RunPod trains: {error:#}");
-                runpod.train(run_id, set).await
-            }
-            (local, _) => local,
-        }
     }
 
     /// The result of the local trainer for `set`, with the satellites muted and the models
@@ -1007,8 +988,6 @@ mod tests {
         training: Arc<Training>,
         /// The local trainer.
         trainer: Arc<FakeTrainer>,
-        /// `FakeRunPodTrainer`, the `RunPod` trainer of the run unless `edit` removes it.
-        runpod: Arc<FakeTrainer>,
         /// The model loader.
         loader: Arc<FakeModelLoader>,
         /// The log.
@@ -1035,11 +1014,10 @@ mod tests {
         Arc::new(SetClock(Mutex::new(start)))
     }
 
-    /// The run of `swap` with `FakeRunPodTrainer` after `edit`.
+    /// The run of `swap` after `edit`.
     fn edited(old: &Arc<FakeClassifier>, edit: impl FnOnce(&mut Training)) -> Harness {
         let models = tempfile::tempdir().expect("a temporary folder");
         let (training, trainer) = fakes::training(0.1, models.path());
-        let runpod = fakes::trainer_in(models.path());
         let (loader, log) = (Arc::<FakeModelLoader>::default(), Arc::<FakeLog>::default());
         let current = CurrentClassifier::new(FIXTURE.to_owned(), Arc::clone(old) as _);
         let clock = start_clock();
@@ -1049,7 +1027,6 @@ mod tests {
             loader: Arc::clone(&loader) as _,
             classifier: Arc::new(current),
             clock: Arc::clone(&clock) as _,
-            runpod: Some(Arc::clone(&runpod) as _),
             home: Arc::clone(&home) as _,
             models: Arc::clone(&sessions) as _,
             ..training
@@ -1058,7 +1035,6 @@ mod tests {
         Harness {
             training: Arc::new(training),
             trainer,
-            runpod,
             loader,
             log,
             models,
@@ -1513,40 +1489,14 @@ mod tests {
         trainer.calls.lock().expect("no test panics").clone()
     }
 
-    /// AC-13.10-1.
+    /// AC-26.8-1.
     #[tokio::test(start_paused = true)]
-    async fn ac_13_10_1_local_error_sends_the_set_to_runpod() -> anyhow::Result<()> {
-        let (old, new) = (classifier(&wrong_slot()), classifier(&[]));
-        let harness = swap(&old);
-        script(&harness, &new, Err("CUDA out of memory"));
-        let results = &harness.runpod.results;
-        results.lock().expect("no test panics").push_back(Ok(()));
-        harness.training.run().await?;
-        let runpod = recorded(&harness.runpod);
-        assert_eq!(runpod.len(), 1, "RunPod calls");
-        assert_eq!(runpod, recorded(&harness.trainer));
-        Ok(())
-    }
-
-    /// AC-13.10-2.
-    #[tokio::test(start_paused = true)]
-    async fn ac_13_10_2_local_success_does_not_call_runpod() -> anyhow::Result<()> {
-        let old = classifier(&[]);
-        let harness = swap(&old);
-        script(&harness, &old, Ok(()));
-        harness.training.run().await?;
-        assert_eq!(recorded(&harness.runpod), [], "RunPod has a call");
-        Ok(())
-    }
-
-    /// AC-13.10-3.
-    #[tokio::test(start_paused = true)]
-    async fn ac_13_10_3_local_error_without_runpod_keeps_the_model() -> anyhow::Result<()> {
+    async fn ac_26_8_1_local_error_keeps_the_model() -> anyhow::Result<()> {
         let log = tempfile::NamedTempFile::new()?;
         // The current-thread runtime polls the run task on this thread, so it logs here too.
         let _default = tracing::dispatcher::set_default(&fakes::log_dispatch(&log)?);
         let (old, new) = (classifier(&wrong_slot()), classifier(&[]));
-        let harness = edited(&old, |training| training.runpod = None);
+        let harness = swap(&old);
         script(&harness, &new, Err("CUDA out of memory"));
         trigger(&harness, 0).voice();
         settle().await;
@@ -1581,30 +1531,22 @@ mod tests {
         Ok(lines.filter(|line| line.contains(name)).count())
     }
 
-    /// AC-13.10e-1. Checks the order while `FakeRunPodTrainer` waits after a local error.
+    /// AC-13.10e-1.
     #[tokio::test(start_paused = true)]
     async fn ac_13_10e_1_local_run_mutes_and_releases() -> anyhow::Result<()> {
         for result in [Ok(()), Err("CUDA out of memory")] {
             let old = classifier(&[]);
             let harness = swap(&old);
             script(&harness, &old, result);
-            let runpod = &harness.runpod;
-            runpod
-                .results
-                .lock()
-                .expect("no test panics")
-                .push_back(Ok(()));
-            let (local, waiting) = (harness.trainer.gate.lock().await, runpod.gate.lock().await);
+            let local = harness.trainer.gate.lock().await;
             let task = started(&harness).await;
             assert_eq!(harness.home.calls(), [kitchen("turn_on")]);
             assert!(harness.sessions.released(), "the models are not released");
             drop(local);
-            settle().await;
+            let _ended = task.await?;
             assert_eq!(harness.sessions.calls(), ["release", "restore"]);
             let unmuted = ["turn_on", "turn_off"].map(kitchen);
             assert_eq!(harness.home.calls(), unmuted);
-            drop(waiting);
-            task.await??;
         }
         Ok(())
     }
@@ -1693,7 +1635,6 @@ mod tests {
         let error = task.await?.expect_err("the run ends");
         assert_eq!(format!("{error:#}"), "no model");
         assert_eq!(stopped.borrow().as_deref(), Some("no model"));
-        assert_eq!(recorded(&harness.runpod), [], "RunPod has a call");
         Ok(())
     }
 
@@ -1708,7 +1649,7 @@ mod tests {
     async fn ac_13_10b_1_local_run_shows_training() -> anyhow::Result<()> {
         for result in [Ok(()), Err("CUDA out of memory")] {
             let old = classifier(&[]);
-            let harness = edited(&old, |training| training.runpod = None);
+            let harness = swap(&old);
             let status = &harness.training.status;
             status.send_replace(rolled_back(State::Online));
             script(&harness, &old, result);
@@ -1734,23 +1675,6 @@ mod tests {
         drop(local);
         task.await??;
         assert_eq!(harness.training.status.borrow().state, State::Offline);
-        Ok(())
-    }
-
-    /// AC-13.10b-2.
-    #[tokio::test(start_paused = true)]
-    async fn ac_13_10b_2_runpod_run_shows_online() -> anyhow::Result<()> {
-        let old = classifier(&[]);
-        let harness = swap(&old);
-        script(&harness, &old, Err("CUDA out of memory"));
-        let waiting = harness.runpod.gate.lock().await;
-        let task = started(&harness).await;
-        while recorded(&harness.runpod).is_empty() {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(harness.training.status.borrow().state, State::Online);
-        drop(waiting);
-        let _ended = task.await?;
         Ok(())
     }
 
@@ -1819,7 +1743,7 @@ mod tests {
     /// The model state of `training.qnt` that the conformance test compares.
     #[derive(Debug, Deserialize, PartialEq)]
     struct TrainingModel {
-        /// `Idle`, `RunPod` while `FakeRunPodTrainer` has a waiting call, else `Local`.
+        /// `Local` while a run is active, else `Idle`.
         #[serde(rename = "runState")]
         run_state: Tag,
         /// The change count.
@@ -1851,13 +1775,7 @@ mod tests {
                 ptr::addr_eq(Arc::as_ptr(level), Arc::as_ptr(&current.classifier))
             };
             let level = driver.levels.iter().position(same);
-            let runpod = recorded(&driver.harness.runpod).len() > driver.runpod_ends;
-            let tag = match (active, runpod) {
-                (false, _) => "Idle",
-                (true, false) => "Local",
-                (true, true) => "RunPod",
-            };
-            let tag = tag.to_owned();
+            let tag = (if active { "Local" } else { "Idle" }).to_owned();
             Ok(Self {
                 run_state: Tag { tag },
                 changes: driver.runtime.block_on(training.changes())?,
@@ -1880,10 +1798,6 @@ mod tests {
         levels: [Arc<FakeClassifier>; 3],
         /// The trainer gate, which the driver holds between steps.
         gate: Option<OwnedMutexGuard<()>>,
-        /// The gate of `FakeRunPodTrainer`, which the driver holds between steps.
-        runpod_gate: Option<OwnedMutexGuard<()>>,
-        /// The number of ended `FakeRunPodTrainer` calls.
-        runpod_ends: usize,
     }
 
     /// Gives `training` the examples, the held-out share, `min_changes` 2 and the margin of the
@@ -1914,8 +1828,8 @@ mod tests {
     }
 
     impl TrainingDriver {
-        /// A driver at `initWith(runpod)`: no run, no changes and the classifier of level 0.
-        fn new(runpod: bool) -> Self {
+        /// A driver at `init`: no run, no changes and the classifier of level 0.
+        fn new() -> Self {
             let mut runtime = tokio::runtime::Builder::new_current_thread();
             let runtime = runtime.enable_time().start_paused(true).build();
             let levels = [
@@ -1923,40 +1837,27 @@ mod tests {
                 predicting("lights_off", &[]),
                 classifier(&[]),
             ];
-            let harness = edited(&levels[0], |training| {
-                levelled(training);
-                if !runpod {
-                    training.runpod = None;
-                }
-            });
+            let harness = edited(&levels[0], levelled);
             Self {
                 runtime: runtime.expect("the runtime builds"),
                 trigger: trigger(&harness, 0),
                 gate: Arc::clone(&harness.trainer.gate).try_lock_owned().ok(),
-                runpod_gate: Arc::clone(&harness.runpod.gate).try_lock_owned().ok(),
-                runpod_ends: 0,
                 harness,
                 levels,
             }
         }
 
-        /// Ends the waiting call of the local trainer, or of `FakeRunPodTrainer` when `runpod`,
-        /// with `result`.
-        fn end(&mut self, runpod: bool, result: Result<(), &'static str>) {
-            let (trainer, gate) = if runpod {
-                self.runpod_ends += 1;
-                (&self.harness.runpod, &mut self.runpod_gate)
-            } else {
-                (&self.harness.trainer, &mut self.gate)
-            };
+        /// Ends the waiting call of the local trainer with `result`.
+        fn end(&mut self, result: Result<(), &'static str>) {
+            let trainer = &self.harness.trainer;
             trainer
                 .results
                 .lock()
                 .expect("no test panics")
                 .push_back(result);
-            *gate = None;
+            self.gate = None;
             self.runtime.block_on(settle());
-            *gate = Arc::clone(&trainer.gate).try_lock_owned().ok();
+            self.gate = Arc::clone(&trainer.gate).try_lock_owned().ok();
         }
 
         /// Saves the training state with a catalog hash other than that of its catalog.
@@ -1974,8 +1875,7 @@ mod tests {
         fn step(&mut self, step: &Step) -> anyhow::Result<()> {
             advance(&self.harness, 1);
             switch!(step {
-                initLocal => *self = Self::new(false),
-                initRunPod => *self = Self::new(true),
+                init => *self = Self::new(),
                 change => {
                     let now = self.harness.training.clock.now().as_second();
                     fakes::mark(&self.harness.log, now.unsigned_abs(), now);
@@ -1987,63 +1887,20 @@ mod tests {
                 },
                 localDone(a: usize) => {
                     self.harness.loader.script(Arc::clone(&self.levels[a]) as _);
-                    self.end(false, Ok(()));
+                    self.end(Ok(()));
                 },
-                localFail => self.end(false, Err("CUDA out of memory")),
-                runpodDone(a: usize) => {
-                    self.harness.loader.script(Arc::clone(&self.levels[a]) as _);
-                    self.end(true, Ok(()));
-                },
-                runpodFail => self.end(true, Err("the RunPod job failed")),
+                localFail => self.end(Err("CUDA out of memory")),
                 release => self.release()?,
             })
         }
     }
 
-    /// AC-13.9c-5. `quint_run` replays 100 traces by default.
-    #[quint_run(
-        spec = "quint/training.qnt",
-        init = "initLocal",
-        max_steps = 30,
-        seed = "1"
-    )]
-    fn ac_13_9c_5_conformance() -> impl Driver {
-        TrainingDriver::new(false)
+    /// AC-26.8-3. `quint_run` replays 100 traces by default.
+    #[quint_run(spec = "quint/training.qnt", max_steps = 30, seed = "1")]
+    fn ac_26_8_3_conformance() -> impl Driver {
+        TrainingDriver::new()
     }
 
-    /// AC-13.10-4.
-    #[quint_run(
-        spec = "quint/training.qnt",
-        init = "initRunPod",
-        max_steps = 30,
-        seed = "1"
-    )]
-    fn ac_13_10_4_conformance() -> impl Driver {
-        TrainingDriver::new(true)
-    }
-
-    /// AC-13.10e-4. Replays 100 traces from each start.
-    #[test]
-    fn ac_13_10e_4_conformance() -> anyhow::Result<()> {
-        for (init, runpod) in [("initLocal", false), ("initRunPod", true)] {
-            let gen_config = quint_connect::runner::RunConfig {
-                spec: "quint/training.qnt".to_owned(),
-                main: None,
-                init: Some(init.to_owned()),
-                step: None,
-                max_samples: None,
-                max_steps: Some(30),
-                seed: "1".to_owned(),
-            };
-            let test_name = format!("ac_13_10e_4_conformance from {init}");
-            let config = quint_connect::runner::Config {
-                test_name,
-                gen_config,
-            };
-            quint_connect::runner::run_test(TrainingDriver::new(runpod), config)?;
-        }
-        Ok(())
-    }
     /// The run of `swap` of `old` with a mute desk on its house and clock, and the hot cache of
     /// the desk and the run.
     fn muting(old: &Arc<FakeClassifier>) -> (Harness, watch::Sender<StateCache>) {

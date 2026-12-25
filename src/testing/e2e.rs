@@ -969,7 +969,7 @@ mod tests {
         /// The questions of the open dialog of each satellite, 0 without one.
         #[serde(rename = "composed::dialogs::turns")]
         turns: BTreeMap<String, u32>,
-        /// `Idle`, `RunPod` while `FakeRunPodTrainer` has a waiting call, else `Local`.
+        /// `Local` while a run is active, else `Idle`.
         #[serde(rename = "composed::training::runState")]
         run_state: Tag,
         /// The change count.
@@ -1138,12 +1138,10 @@ mod tests {
         trigger: Arc<Trigger>,
         /// `Training` while a run is active.
         activity: Arc<Mutex<Activity>>,
-        /// The local trainer and `FakeRunPodTrainer`.
-        trainers: [Arc<FakeTrainer>; 2],
-        /// The gate of each trainer, which the driver holds between steps.
-        gates: [Option<OwnedMutexGuard<()>>; 2],
-        /// The number of ended `FakeRunPodTrainer` calls.
-        runpod_ends: usize,
+        /// The local trainer.
+        trainer: Arc<FakeTrainer>,
+        /// The gate of the trainer, which the driver holds between steps.
+        gate: Option<OwnedMutexGuard<()>>,
         /// The model loader.
         loader: Arc<FakeModelLoader>,
         /// The log of the marks.
@@ -1187,16 +1185,11 @@ mod tests {
         /// The runs on the classifier `current`.
         fn new(current: &Arc<CurrentClassifier>) -> Self {
             let folder = tempfile::tempdir().expect("a temporary folder");
-            let (training, local) = fakes::training(1.0, folder.path());
+            let (training, trainer) = fakes::training(1.0, folder.path());
             let (loader, log) = (Arc::<FakeModelLoader>::default(), Arc::<FakeLog>::default());
-            let (models, runpod) = (
-                Arc::<FakeModels>::default(),
-                fakes::trainer_in(folder.path()),
-            );
-            let clock = epoch();
+            let (models, clock) = (Arc::<FakeModels>::default(), epoch());
             let training = Training {
                 log: Arc::clone(&log) as _,
-                runpod: Some(Arc::clone(&runpod) as _),
                 loader: Arc::clone(&loader) as _,
                 classifier: Arc::clone(current),
                 clock: Arc::clone(&clock) as _,
@@ -1204,15 +1197,12 @@ mod tests {
                 ..training
             };
             let (training, trigger, activity) = triggered(training);
-            let trainers = [local, runpod];
-            let gates = trainers.each_ref().map(|trainer| closed(trainer));
             Self {
                 training,
                 trigger,
                 activity,
-                trainers,
-                gates,
-                runpod_ends: 0,
+                gate: closed(&trainer),
+                trainer,
                 loader,
                 log,
                 models,
@@ -1221,16 +1211,10 @@ mod tests {
             }
         }
 
-        /// True while `FakeRunPodTrainer` has a waiting call.
-        fn on_runpod(&self) -> bool {
-            self.trainers[1].calls.lock().expect("no panic").len() > self.runpod_ends
-        }
-
         /// The run state of `training.qnt`.
         fn state(&self) -> &'static str {
-            match (*self.activity.lock().expect("no panic"), self.on_runpod()) {
-                (Activity::Training, true) => "RunPod",
-                (Activity::Training, false) => "Local",
+            match *self.activity.lock().expect("no panic") {
+                Activity::Training => "Local",
                 _ => "Idle",
             }
         }
@@ -1520,25 +1504,23 @@ mod tests {
             Ok(())
         }
 
-        /// Ends the waiting call of the trainer of the current attempt with `result`, and runs
-        /// the run until it waits at the next gate or ends.
-        fn end_attempt(&mut self, result: Result<(), &'static str>) {
-            let index = usize::from(self.runs.on_runpod());
-            self.runs.runpod_ends += index;
-            let trainer = Arc::clone(&self.runs.trainers[index]);
+        /// Ends the waiting call of the local trainer with `result`, and runs the run until it
+        /// ends.
+        fn end_run(&mut self, result: Result<(), &'static str>) {
+            let trainer = Arc::clone(&self.runs.trainer);
             trainer.results.lock().expect("no panic").push_back(result);
-            self.runs.gates[index] = None;
+            self.runs.gate = None;
             self.settle_runs();
-            self.runs.gates[index] = closed(&trainer);
+            self.runs.gate = closed(&trainer);
         }
 
-        /// The current attempt gives the classifier of model version `v` at the accuracy level
+        /// The local run gives the classifier of model version `v` at the accuracy level
         /// `a`.
         fn swap(&mut self, v: usize, a: usize) {
             self.runs
                 .loader
                 .script(Arc::clone(&self.versions[v - 1][a]) as _);
-            self.end_attempt(Ok(()));
+            self.end_run(Ok(()));
         }
 
         /// Runs each task until it waits.
@@ -1641,8 +1623,7 @@ mod tests {
                 autoStart => self.start_run(false)?,
                 voiceStart => self.start_run(true)?,
                 change => self.change(),
-                localFail => self.end_attempt(Err("CUDA out of memory")),
-                runpodFail => self.end_attempt(Err("the RunPod job failed")),
+                localFail => self.end_run(Err("CUDA out of memory")),
                 listen => {}, propose => {}, approve => {}, reject => {}, writeRequest => {},
                 failWrite => {}, prefetch => {}, prefetchStep => {},
             })
@@ -1857,9 +1838,8 @@ mod tests {
         SystemDriver::new()
     }
 
-    /// AC-16.2b-2. The steps of `ac_16_1_3_swap_during_request` of `jarvis.qnt` in
-    /// `composed.qnt`: a local swap to version 2 before `handle`, and a `RunPod` swap to version 1
-    /// between `handle` and the reply.
+    /// AC-16.2b-2. A local swap to version 2 between `commit` and `handle` of `composed.qnt`. The
+    /// pause stops a swap between `handle` and the reply.
     #[test]
     fn ac_16_2b_2_reply_uses_the_model_version_of_handle() -> anyhow::Result<()> {
         let mut driver = SystemDriver::new();
@@ -1867,13 +1847,10 @@ mod tests {
         driver.commit(1)?;
         driver.start_run(true)?;
         driver.swap(2, 0);
-        driver.start_run(true)?;
-        driver.end_attempt(Err("CUDA out of memory"));
         driver.handle(1)?;
-        driver.swap(1, 0);
         driver.finish(1, Ok(predicted("lights_on")))?;
         let state = System::from_driver(&driver)?;
-        assert_eq!((state.model_version[&1], state.active_model), (2, 1));
+        assert_eq!((state.model_version[&1], state.active_model), (2, 2));
         assert_eq!(state.phase[&1].tag, "Replied");
         let first = driver.versions[0][0].calls();
         assert!(first.iter().all(|call| call.1 != TRANSCRIPT), "{first:?}");
