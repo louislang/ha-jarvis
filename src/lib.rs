@@ -367,12 +367,11 @@ impl Config {
     }
 
     /// The name and the value of each timeout and interval.
-    fn durations(&self) -> [(&'static str, u64); 18] {
+    fn durations(&self) -> [(&'static str, u64); 16] {
         let (ha, asr, openai) = (&self.ha, &self.asr, &self.openai);
         [
             ("ha.request_timeout_ms", ha.request_timeout_ms),
             ("ha.announce_timeout_s", ha.announce_timeout_s),
-            ("ha.ping_interval_s", ha.ping_interval_s),
             ("asr.vad_min_silence_ms", asr.vad_min_silence_ms),
             ("asr.early_commit_ms", asr.early_commit_ms),
             ("asr.endpoint_ms", asr.endpoint_ms),
@@ -384,7 +383,6 @@ impl Config {
             ("announce.margin_ms", self.announce.margin_ms),
             ("announce.idle_wait_s", self.announce.idle_wait_s),
             ("dialog.timeout_s", self.dialog.timeout_s),
-            ("habits.save_interval_s", self.habits.save_interval_s),
             ("train.check_interval_s", self.train.check_interval_s),
             ("learn.check_interval_s", self.learn.check_interval_s),
             ("speaker.min_enroll_ms", self.speaker.min_enroll_ms),
@@ -489,14 +487,10 @@ pub enum Device {
 pub struct HaConfig {
     /// URL of the HA WebSocket API.
     pub url: String,
-    /// Environment variable that holds the HA token.
-    pub token_env: String,
     /// Deadline of the authentication and of each request except an announce.
     pub request_timeout_ms: u64,
     /// Deadline of an announce. HA answers after the satellite plays the audio.
     pub announce_timeout_s: u64,
-    /// Time between two pings.
-    pub ping_interval_s: u64,
 }
 
 /// The `[model]` section.
@@ -537,8 +531,6 @@ pub struct AsrConfig {
     pub endpoint_ms: u64,
     /// The utterance length that always commits.
     pub max_utterance_ms: u64,
-    /// True for a second pass with modified beam search and hotwords, false for greedy search.
-    pub hotwords: bool,
     /// The score that each token of a matched hotword adds.
     pub hotwords_score: f32,
     /// The factor of each input sample before the VAD and both passes.
@@ -567,8 +559,6 @@ pub struct TtsConfig {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OpenAiConfig {
-    /// Environment variable that holds the `OpenAI` API key.
-    pub api_key_env: String,
     /// The model of each request.
     pub model: String,
     /// The longest wait for each step of an answer.
@@ -617,8 +607,6 @@ pub struct WeatherConfig {
 pub struct PlexConfig {
     /// The Plex server.
     pub url: String,
-    /// The environment variable of the Plex token.
-    pub token_env: String,
 }
 
 /// The `[backfill]` section.
@@ -669,8 +657,6 @@ pub struct HabitsConfig {
     pub half_life_days: f64,
     /// The lowest decayed score of a usual time.
     pub min_score: f64,
-    /// The time between two saves of the model.
-    pub save_interval_s: u64,
 }
 
 /// The `[train]` section.
@@ -799,10 +785,6 @@ pub struct LogConfig {
 pub struct WebConfig {
     /// Address of the web server.
     pub listen: SocketAddr,
-    /// The environment variable with the bearer token of the API.
-    pub token_env: String,
-    /// The number of interactions on a page of the API.
-    pub page_size: usize,
 }
 
 /// The `[mqtt]` section.
@@ -811,10 +793,6 @@ pub struct WebConfig {
 pub struct MqttConfig {
     /// The broker, `mqtt://host:port`.
     pub url: String,
-    /// The environment variable with the user name.
-    pub username_env: String,
-    /// The environment variable with the password.
-    pub password_env: String,
 }
 
 /// The `[speaker]` section.
@@ -1428,30 +1406,28 @@ impl Secrets {
         lookup: impl Fn(&str) -> Option<String>,
     ) -> anyhow::Result<Self> {
         let secret = |name: &str| lookup_secret(&lookup, name);
-        let (plex, mqtt) = (config.plugins.plex.as_ref(), config.mqtt.as_ref());
+        let (plex, mqtt) = (config.plugins.plex.is_some(), config.mqtt.is_some());
         Ok(Self {
-            ha_token: secret(&config.ha.token_env)?,
-            openai_key: secret(&config.openai.api_key_env)?,
-            plex_token: plex.map(|plex| secret(&plex.token_env)).transpose()?,
-            web_token: secret(&config.web.token_env)?,
-            mqtt: mqtt
-                .map(|mqtt| MqttLogin::resolve(mqtt, &lookup))
-                .transpose()?,
+            ha_token: secret("HA_TOKEN")?,
+            openai_key: secret("OPENAI_API_KEY")?,
+            plex_token: plex.then(|| secret("PLEX_TOKEN")).transpose()?,
+            web_token: secret("JARVIS_WEB_TOKEN")?,
+            mqtt: mqtt.then(|| MqttLogin::resolve(&lookup)).transpose()?,
             runpod: RunPodKeys::resolve(config.train.runpod.as_ref(), &lookup)?,
         })
     }
 }
 
 impl MqttLogin {
-    /// Reads the user name and the password that `mqtt` names with `lookup`.
+    /// Reads `MQTT_USERNAME` and `MQTT_PASSWORD` with `lookup`.
     ///
     /// # Errors
     ///
     /// A variable is not set or is empty. The error names the variable.
-    fn resolve(mqtt: &MqttConfig, lookup: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
+    fn resolve(lookup: impl Fn(&str) -> Option<String>) -> anyhow::Result<Self> {
         Ok(Self {
-            username: lookup_secret(&lookup, &mqtt.username_env)?,
-            password: lookup_secret(&lookup, &mqtt.password_env)?,
+            username: lookup_secret(&lookup, "MQTT_USERNAME")?,
+            password: lookup_secret(&lookup, "MQTT_PASSWORD")?,
         })
     }
 }
@@ -1766,6 +1742,9 @@ type Checked = ((JoinHandle<()>, JoinHandle<()>), Reviewer);
 /// completes, and of [`end`] for the threads of the runtime.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 
+/// The time between two saves of the request habit model.
+const HABITS_SAVE_INTERVAL: Duration = Duration::from_secs(300);
+
 /// The outside world of [`run`].
 pub struct Startup<Lookup, Connector, Shutdown> {
     /// Gives the value of an environment variable.
@@ -1943,7 +1922,6 @@ async fn serve_web(
     let web = adapters::web::Web {
         review: Arc::new(review),
         token: token.to_owned(),
-        page_size: web.page_size,
         clock: Arc::new(SystemClock),
         control: Arc::clone(control) as _,
     };
@@ -2468,9 +2446,9 @@ fn start_stores(
     let saved: Option<RequestHabits> = store.load()?;
     let half_life_days = config.habits.half_life_days;
     let habits = Habits::new(saved.unwrap_or_default(), half_life_days, cache.clone());
-    let interval = Duration::from_secs(config.habits.save_interval_s);
     let clock = Arc::new(SystemClock);
-    let habits = app::background::start_habits(Arc::new(habits), store, clock, interval);
+    let habits =
+        app::background::start_habits(Arc::new(habits), store, clock, HABITS_SAVE_INTERVAL);
     Ok((task, habits))
 }
 
@@ -2641,8 +2619,7 @@ async fn load_classifier(config: &Config) -> anyhow::Result<RunClassifier> {
 
 /// Gives `library` to the conversation of `started` and starts its title refresh, when it is set.
 /// Starts the hotword refresh of the STT of `started` with `home`, `cache`, `catalog` and the
-/// title list of the conversation when `asr.hotwords` is true and `asr.second_pass_dir` is set
-/// in `config`. Each stored title list wakes the hotword refresh.
+/// title list of the conversation when `asr.second_pass_dir` is set in `config`. Each stored title list wakes the hotword refresh.
 fn start_media(
     config: &Config,
     home: Arc<dyn Home>,
@@ -2657,7 +2634,7 @@ fn start_media(
         conversation.set_library(Arc::clone(&library));
         app::background::start_titles(library, Arc::clone(&titles), Arc::clone(&stored));
     }
-    if config.asr.hotwords && config.asr.second_pass_dir.is_some() {
+    if config.asr.second_pass_dir.is_some() {
         let stt = started.3.live();
         app::background::start_hotwords(home, cache, catalog, stt, (titles, stored));
     }
@@ -2994,7 +2971,6 @@ mod tests {
             early_commit_ms: 100,
             endpoint_ms: 600,
             max_utterance_ms: 8000,
-            hotwords: true,
             hotwords_score: 1.5,
             input_gain: 4,
         }
@@ -3003,7 +2979,6 @@ mod tests {
     /// The `[openai]` section of `jarvis.toml`.
     fn expected_openai() -> OpenAiConfig {
         OpenAiConfig {
-            api_key_env: "OPENAI_API_KEY".to_owned(),
             model: "gpt-5.4-mini".to_owned(),
             timeout_ms: 8000,
             warm_idle_s: 60,
@@ -3039,7 +3014,6 @@ mod tests {
             },
             plex: Some(PlexConfig {
                 url: "http://plex.local:32400".to_owned(),
-                token_env: "PLEX_TOKEN".to_owned(),
             }),
         }
     }
@@ -3062,7 +3036,6 @@ mod tests {
             file: PathBuf::from("habits.json"),
             half_life_days: 14.0,
             min_score: 2.0,
-            save_interval_s: 300,
         }
     }
 
@@ -3105,8 +3078,6 @@ mod tests {
     fn expected_web() -> WebConfig {
         WebConfig {
             listen: SocketAddr::from(([0, 0, 0, 0], 10701)),
-            token_env: "JARVIS_WEB_TOKEN".to_owned(),
-            page_size: 50,
         }
     }
 
@@ -3129,8 +3100,6 @@ mod tests {
     fn expected_mqtt() -> MqttConfig {
         MqttConfig {
             url: "mqtt://homeassistant.local:1883".to_owned(),
-            username_env: "MQTT_USERNAME".to_owned(),
-            password_env: "MQTT_PASSWORD".to_owned(),
         }
     }
 
@@ -3160,10 +3129,8 @@ mod tests {
             pools: PathBuf::from("pools.json"),
             ha: HaConfig {
                 url: "ws://homeassistant.local:8123/api/websocket".to_owned(),
-                token_env: "HA_TOKEN".to_owned(),
                 request_timeout_ms: 30000,
                 announce_timeout_s: 60,
-                ping_interval_s: 30,
             },
             model: ModelConfig {
                 dir: PathBuf::from("models/system-one"),
@@ -3364,15 +3331,15 @@ mod tests {
     /// AC-1.1-3.
     #[test]
     fn ac_1_1_3_wrong_type_names_field() {
-        let error = parse_error(&VALID.replace("token_env = \"HA_TOKEN\"", "token_env = 1"));
-        assert!(error.contains("token_env"), "error has no field: {error}");
+        let error = parse_error(&VALID.replace("url = \"ws://", "url = 1 # \"ws://"));
+        assert!(error.contains("url"), "error has no field: {error}");
     }
 
     /// AC-1.1-4.
     #[test]
     fn ac_1_1_4_missing_field_names_field() {
-        let error = parse_error(&VALID.replace("token_env = \"HA_TOKEN\"", ""));
-        assert!(error.contains("token_env"), "error has no field: {error}");
+        let error = parse_error(&VALID.replace("url = \"ws://", "# url = \"ws://"));
+        assert!(error.contains("url"), "error has no field: {error}");
     }
 
     /// AC-1.1-5.
@@ -3387,6 +3354,31 @@ mod tests {
     fn ac_1_1_6_unknown_device_names_device() {
         let error = parse_error(&VALID.replace("\"cuda\"", "\"gpu\""));
         assert!(error.contains("device"), "error has no field: {error}");
+    }
+
+    /// AC-26.6-1.
+    #[test]
+    fn ac_26_6_1_removed_field_names_field() {
+        let removed = [
+            ("[ha]", "token_env = \"HA_TOKEN\""),
+            ("[ha]", "ping_interval_s = 30"),
+            ("[asr]", "hotwords = true"),
+            ("[openai]", "api_key_env = \"OPENAI_API_KEY\""),
+            ("[plugins.plex]", "token_env = \"PLEX_TOKEN\""),
+            ("[habits]", "save_interval_s = 300"),
+            ("[web]", "token_env = \"JARVIS_WEB_TOKEN\""),
+            ("[web]", "page_size = 50"),
+            ("[mqtt]", "username_env = \"MQTT_USERNAME\""),
+            ("[mqtt]", "password_env = \"MQTT_PASSWORD\""),
+        ];
+        for (section, line) in removed {
+            let error = parse_error(&VALID.replace(section, &format!("{section}\n{line}")));
+            let (field, _) = line.split_once(' ').expect("the line has a key");
+            assert!(
+                error.contains(&format!("unknown field `{field}`")),
+                "error for {line} in {section} does not name it: {error}"
+            );
+        }
     }
 
     /// AC-2.2-6.
@@ -3433,7 +3425,6 @@ mod tests {
             ("announce.margin_ms", 300),
             ("announce.idle_wait_s", 30),
             ("habits.half_life_days", 14),
-            ("habits.save_interval_s", 300),
             ("train.epochs", 8),
             ("train.batch_size", 8),
             ("train.check_interval_s", 600),
@@ -3887,8 +3878,7 @@ mod tests {
     }
 
     /// The `[plugins.plex]` section of `jarvis.toml`.
-    const PLEX_SECTION: &str =
-        "[plugins.plex]\nurl = \"http://plex.local:32400\"\ntoken_env = \"PLEX_TOKEN\"\n";
+    const PLEX_SECTION: &str = "[plugins.plex]\nurl = \"http://plex.local:32400\"\n";
 
     /// The tool names of the registry of the configuration `text` with every variable set.
     fn tool_names(text: &str) -> anyhow::Result<Vec<String>> {
@@ -4496,7 +4486,7 @@ mod tests {
     }
 
     /// The `[mqtt]` section of `jarvis.toml`.
-    const MQTT: &str = "[mqtt]\nurl = \"mqtt://homeassistant.local:1883\"\nusername_env = \"MQTT_USERNAME\"\npassword_env = \"MQTT_PASSWORD\"\n";
+    const MQTT: &str = "[mqtt]\nurl = \"mqtt://homeassistant.local:1883\"\n";
 
     /// A CPU configuration in `folder` with the Wyoming and web server addresses on free local
     /// ports, and both addresses. It names the int8 files and no second pass, as on a CPU machine,
@@ -4892,7 +4882,6 @@ mod tests {
         let web = adapters::web::Web {
             review: Arc::new(fakes::FakeReview::default()),
             token: "token".to_owned(),
-            page_size: 50,
             clock: Arc::new(SystemClock),
             control: Arc::new(Controller::new(folder.path().join("jarvis.toml"), shared)),
         };

@@ -49,14 +49,15 @@ use crate::ports::Unresolved;
 /// The page of the Jarvis tab.
 const PAGE: &str = include_str!("review.html");
 
+/// The number of interactions on a page of `api/interactions`.
+const PAGE_SIZE: usize = 50;
+
 /// What the routes of the web server use.
 pub struct Web {
     /// The review use case.
     pub review: Arc<dyn Review>,
     /// The bearer token of each request under `api/`.
     pub token: String,
-    /// The number of interactions on a page of `api/interactions`.
-    pub page_size: usize,
     /// The time of each mark.
     pub clock: Arc<dyn Clock>,
     /// The status and the settings of Jarvis.
@@ -199,7 +200,7 @@ async fn list(
     };
     let page = Page {
         number: query.page,
-        size: web.page_size,
+        size: PAGE_SIZE,
     };
     let interactions = web
         .review
@@ -442,7 +443,6 @@ mod tests {
         let web = Web {
             review,
             token: TOKEN.to_owned(),
-            page_size: 50,
             clock: Arc::new(FakeClock(jiff::Timestamp::UNIX_EPOCH)),
             control: Arc::new(control),
         };

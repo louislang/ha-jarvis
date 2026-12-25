@@ -6,10 +6,8 @@ pools = "pools.json"
 
 [ha]
 url = "ws://homeassistant.local:8123/api/websocket"
-token_env = "HA_TOKEN"
 request_timeout_ms = 30000  # music_assistant.play_media answers after its search (sub-phase 18.7)
 announce_timeout_s = 60     # announce and ask: HA answers after the audio plays
-ping_interval_s = 30
 
 [model]
 dir = "models/system-one"
@@ -30,7 +28,6 @@ vad_min_silence_ms = 60
 early_commit_ms = 100
 endpoint_ms = 600
 max_utterance_ms = 8000
-hotwords = true     # second pass: beam search with the names of the house (decision 34)
 hotwords_score = 1.5
 input_gain = 4      # each sample times 4 before the VAD and the STT: the satellites send quiet audio (decision 42)
 
@@ -40,7 +37,6 @@ voice = 6     # speaker ID of the Supertonic voice style
 num_steps = 4 # denoising steps
 
 [openai]
-api_key_env = "OPENAI_API_KEY"
 model = "gpt-5.4-mini"
 timeout_ms = 8000
 warm_idle_s = 60
@@ -61,7 +57,6 @@ url = "https://api.open-meteo.com/v1/forecast"
 # Optional. Without this section, Jarvis has no Plex plugin.
 [plugins.plex]
 url = "http://plex.local:32400"
-token_env = "PLEX_TOKEN"
 
 [backfill]
 min_fresh = 3
@@ -83,7 +78,6 @@ cancel = ["never mind", "cancel", "forget it", "stop"]
 file = "habits.json"
 half_life_days = 14
 min_score = 2.0 # three days within 14 days (decision 10)
-save_interval_s = 300
 
 [train]
 state = "training.json"
@@ -135,14 +129,10 @@ correlate_s = 10
 
 [web]
 listen = "0.0.0.0:10701"
-token_env = "JARVIS_WEB_TOKEN"
-page_size = 50
 
 # Optional. Without this section, Jarvis publishes no status entity.
 [mqtt]
 url = "mqtt://homeassistant.local:1883"
-username_env = "MQTT_USERNAME"
-password_env = "MQTT_PASSWORD"
 
 [speaker]
 model = "models/wespeaker_en_voxceleb_CAM++.onnx"
