@@ -192,7 +192,6 @@ pub mod adapters {
     pub mod openai;
     pub mod plex;
     pub mod process;
-    pub mod runpod;
     pub mod settings;
     pub mod sherpa;
     pub mod sqlite;
@@ -692,8 +691,6 @@ pub struct TrainConfig {
     pub unknown_paraphrases: usize,
     /// The Python interpreter of a local run.
     pub python: PathBuf,
-    /// The training fallback. Without it, Jarvis has no training fallback.
-    pub runpod: Option<RunPodConfig>,
 }
 
 /// The fields of `train.margin`.
@@ -712,30 +709,6 @@ fn default_margin() -> Metrics {
         intent: 0.03,
         slots: 0.02,
     }
-}
-
-/// The `[train.runpod]` section.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct RunPodConfig {
-    /// The environment variable with the `RunPod` API key.
-    pub api_key_env: String,
-    /// The serverless endpoint of the training image.
-    pub endpoint_id: String,
-    /// The network volume, which is the bucket of the S3 API.
-    pub volume_id: String,
-    /// The S3 API of the data center of the volume.
-    pub s3_endpoint: String,
-    /// The region of the S3 API.
-    pub s3_region: String,
-    /// The environment variable with the S3 access key.
-    pub s3_key_env: String,
-    /// The environment variable with the S3 secret key.
-    pub s3_secret_env: String,
-    /// The time between two status requests of a job.
-    pub poll_s: u64,
-    /// The time after which a job is cancelled.
-    pub timeout_min: u64,
 }
 
 /// The `[learn]` section.
@@ -1369,17 +1342,6 @@ pub struct Secrets {
     pub web_token: String,
     /// MQTT login, when `[mqtt]` is set.
     pub mqtt: Option<MqttLogin>,
-}
-
-/// The keys of `RunPod`.
-#[derive(Clone)]
-pub struct RunPodKeys {
-    /// The API key of the REST API.
-    pub api_key: String,
-    /// The access key of the S3 API.
-    pub s3_key: String,
-    /// The secret key of the S3 API.
-    pub s3_secret: String,
 }
 
 /// The login of the MQTT broker.
@@ -3008,7 +2970,6 @@ mod tests {
             paraphrases: 50,
             unknown_paraphrases: 300,
             python: PathBuf::from(".venv/bin/python"),
-            runpod: None,
         }
     }
 
@@ -3573,16 +3534,14 @@ mod tests {
         assert!(error.contains("HA_TOKEN"), "error has no variable: {error}");
     }
 
-    /// AC-26.7-1.
+    /// AC-26.10-1.
     #[test]
-    fn ac_26_7_1_section_needs_no_runpod_variable() -> anyhow::Result<()> {
-        let lines = VALID.lines().skip_while(|line| *line != "# [train.runpod]");
-        let section: Vec<&str> = lines.map_while(|line| line.strip_prefix("# ")).collect();
-        let text = VALID.replace(&format!("# {}", section.join("\n# ")), &section.join("\n"));
-        let runpod = Config::parse(&text)?.train.runpod;
-        assert!(runpod.is_some(), "the text has no [train.runpod]");
-        resolve_in(&text, &ENVIRONMENT)?;
-        Ok(())
+    fn ac_26_10_1_runpod_section_names_runpod() {
+        let error = parse_error(&VALID.replace("[learn]", "[train.runpod]\npoll_s = 30\n[learn]"));
+        assert!(
+            error.contains("unknown field `runpod`"),
+            "error has no section: {error}"
+        );
     }
 
     /// Runs `jarvis dataset jarvis.toml <out> <options>` and returns the text of `<out>`.
