@@ -51,8 +51,9 @@ test_voice_sums := """
 # The SHA-256 of each file of `gpu-models`, one list for each archive.
 cuda_sums := "2aa541a65c1e7d921a053283419b70b30c1f6ae0a0f52f64b947ebe88c5f2a77  sherpa-onnx-v2.0.1-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-linux-x64-gpu.tar.bz2"
 parakeet_sums := """
-    99f63605b3a85a54c250c0869670a687b7d6598a47bf2421515e1f839a76e150  sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2
-    6716910b7a0833997fec7a410494c995d70124001a0e9b66d6370d6aced577e0  sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/encoder.int8.onnx
+    b27b56caa981ab573c6768ba1fb54a00775b34634ac69d8950059f0b3f790eeb  sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming.tar.bz2
+    8bc29bba33af21aabbfb181a1e256bf70af9e0865294653b6beb2623bb711e4c  sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/encoder.int8.onnx
+    f1cf4caab697aaa20988a590f8c85f9ad9f45858f5f80a5715e1aed758198523  sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/encoder.int8.weights
     a5e223392c90e75f8144cdb5eb95af7625db389e39edef2bd1a9c872b3298fe6  sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/decoder.int8.onnx
     869f43f7d24595c55581ad3bf249a935fb8a71389fbdaa7504b9f46f93140f8a  sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/joiner.int8.onnx
     dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff  sherpa-onnx-nemo-parakeet-unified-en-0.6b-int8-non-streaming/tokens.txt"""
