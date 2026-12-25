@@ -316,3 +316,11 @@ These steps are not tests and gate nothing. Use the Office satellite. Install ea
 2. After sub-phase 26.5, play music in the Kitchen and in the Office. In the Office, say "Hey Jarvis, turn off shuffle". Make sure that the queues of both speakers show shuffle off.
 3. After sub-phases 26.6 and 26.10, make sure that the `jarvis.toml` of the GPU host has no removed field and that the environment file of the unit sets the fixed variables. Make sure that Jarvis starts and that the status is `online`.
 4. After sub-phase 26.11, delete the RunPod endpoint, the network volume, the S3 API key and the `jarvis-train` image in GitHub Container Registry, if they exist.
+
+On 2026-12-25, sub-phase 26.12 measured the margin on the MacBook CPU, at d138b72. The profile has voice 6 with "turn on the kitchen lights". Each voice speaks "what is the weather like today". `speaker.voice_threshold` is 0.6.
+
+| Voice | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Similarity | 0.245 | 0.382 | 0.258 | 0.534 | 0.331 | 0.280 | 0.309 | 0.886 | 0.408 | 0.262 |
+
+Voice 6 gives 0.309, which is not more than 0.7, so the margin does not hold. The VITS test voice stays, and AC-15.3-1, AC-15.3b-1 and AC-15.3b-2 do not change.
