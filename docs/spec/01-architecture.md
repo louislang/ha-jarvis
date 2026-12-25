@@ -392,7 +392,6 @@ Jarvis uses these files. No other files are permitted without a change to this s
 | `src/adapters/setup.rs` | Driving adapter | The server of the setup page in setup mode, with the check of the peer and of the setup code. It calls `Setup`. | 27.5 |
 | `src/adapters/setup.html` | Driving adapter | The setup page: a form with no script. `setup.rs` embeds it with `include_str!`. | 27.5 |
 | `src/adapters/process.rs` | Adapter | `Trainer` that runs `train/train.py` as a local process. | 13.7 |
-| `src/adapters/runpod.rs` | Adapter | `Trainer` with the RunPod REST API and network volume (fallback). | 13.8b |
 | `src/adapters/open_meteo.rs` | Adapter | `Plugin` `get_weather` with the Open-Meteo forecast API. | 17.3 |
 | `src/adapters/plex.rs` | Adapter | `Plugin` `get_new_shows` and `MediaLibrary` with the Plex server API. | 18.11 |
 | `repository.yaml` | Add-on | Makes the repository an HA add-on repository. | 12.9g |
