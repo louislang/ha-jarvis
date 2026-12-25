@@ -170,7 +170,7 @@ You approved this rule for phase 26: "turn on shuffle" and "turn off shuffle" ch
 **Goal:** Stop the build of the RunPod trainer in `run` and the read of its keys. Training then runs only on the local device, and Jarvis needs no RunPod account.
 
 - **Implements:** G10, G16. **Depends on:** 26.6.
-- **Files:** modify `src/lib.rs`, `README.md` (training runs only on the local device and needs no RunPod variable, `CLAUDE.md` workflow item 15).
+- **Files:** modify `src/lib.rs`, `src/testing/e2e.rs` (the `start_app` call), `README.md` (training runs only on the local device and needs no RunPod variable, `CLAUDE.md` workflow item 15).
 
 **Model.**
 

@@ -65,7 +65,6 @@ use crate::adapters::open_meteo::OpenMeteo;
 use crate::adapters::openai::OpenAiReasoner;
 use crate::adapters::plex::Plex;
 use crate::adapters::process::ProcessTrainer;
-use crate::adapters::runpod::RunPodTrainer;
 use crate::adapters::sherpa::SherpaEmbedder;
 use crate::adapters::sherpa::SherpaStt;
 use crate::adapters::sherpa::SherpaVoices;
@@ -143,7 +142,6 @@ use crate::ports::Store;
 use crate::ports::SttStream;
 use crate::ports::TextToSpeech;
 use crate::ports::Tool;
-use crate::ports::Trainer;
 use crate::ports::VoiceEmbedder;
 
 /// Pure rules.
@@ -1371,8 +1369,6 @@ pub struct Secrets {
     pub web_token: String,
     /// MQTT login, when `[mqtt]` is set.
     pub mqtt: Option<MqttLogin>,
-    /// `RunPod` keys, when `[train.runpod]` is set.
-    pub runpod: Option<RunPodKeys>,
 }
 
 /// The keys of `RunPod`.
@@ -1413,7 +1409,6 @@ impl Secrets {
             plex_token: plex.then(|| secret("PLEX_TOKEN")).transpose()?,
             web_token: secret("JARVIS_WEB_TOKEN")?,
             mqtt: mqtt.then(|| MqttLogin::resolve(&lookup)).transpose()?,
-            runpod: RunPodKeys::resolve(config.train.runpod.as_ref(), &lookup)?,
         })
     }
 }
@@ -1429,27 +1424,6 @@ impl MqttLogin {
             username: lookup_secret(&lookup, "MQTT_USERNAME")?,
             password: lookup_secret(&lookup, "MQTT_PASSWORD")?,
         })
-    }
-}
-
-impl RunPodKeys {
-    /// Reads the keys that `runpod` names with `lookup`, when `runpod` is set.
-    ///
-    /// # Errors
-    ///
-    /// A variable is not set or is empty. The error names the variable.
-    fn resolve(
-        runpod: Option<&RunPodConfig>,
-        lookup: impl Fn(&str) -> Option<String>,
-    ) -> anyhow::Result<Option<Self>> {
-        let Some(runpod) = runpod else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
-            api_key: lookup_secret(&lookup, &runpod.api_key_env)?,
-            s3_key: lookup_secret(&lookup, &runpod.s3_key_env)?,
-            s3_secret: lookup_secret(&lookup, &runpod.s3_secret_env)?,
-        }))
     }
 }
 
@@ -1714,8 +1688,8 @@ type Logged = (Tasks, Reviewer, watch::Receiver<Option<String>>, Shared);
 /// The log writer task, the training trigger task and the learned intent check task.
 type Tasks = (JoinHandle<()>, (JoinHandle<()>, JoinHandle<()>));
 
-/// The `RunPod` trainer of the training trigger, and the tools and the live catalog of the check.
-type Extras = (Option<Arc<dyn Trainer>>, (Vec<Tool>, Arc<ArcSwap<Catalog>>));
+/// The tools and the live catalog of the learned intent check.
+type Extras = (Vec<Tool>, Arc<ArcSwap<Catalog>>);
 
 /// The sender of the pools task and the request habits of the learned intent check.
 type Learn = (mpsc::Sender<Change>, Arc<Habits>);
@@ -1723,17 +1697,11 @@ type Learn = (mpsc::Sender<Change>, Arc<Habits>);
 /// The [`Extras`] and the [`Learn`] of the learned intent check.
 type Checks = (Extras, Learn);
 
-/// The `RunPod` trainer and the media library of a configuration, each if it is set.
-type Remotes = (Option<Arc<dyn Trainer>>, Option<Arc<dyn MediaLibrary>>);
-
 /// The plugins of a configuration and its media library, if any.
 type Sources = (Vec<Arc<dyn Plugin>>, Option<Arc<dyn MediaLibrary>>);
 
 /// The [`Checks`] with the activation in place of the live catalog and the pools task.
-type Activated = (
-    (Option<Arc<dyn Trainer>>, Vec<Tool>),
-    (Activation, Arc<Habits>),
-);
+type Activated = (Vec<Tool>, (Activation, Arc<Habits>));
 
 /// The training trigger task and the learned intent check task, and the review.
 type Checked = ((JoinHandle<()>, JoinHandle<()>), Reviewer);
@@ -1998,13 +1966,12 @@ where
 
 /// The app of `config`, `catalog` and the source pools `pools` on `home`, the plugin registry of
 /// `config`, the reasoner of `config` with the tools of that registry and the `OpenAI` API key
-/// of `secrets`, and the `RunPod` trainer of [`runpod`]. Starts the title refresh of the media
-/// library of [`plugins`]. Gives the app, its pools task and habit task, its pre-render task and
-/// its live models.
+/// of `secrets`. Starts the title refresh of the media library of [`plugins`]. Gives the app, its
+/// pools task and habit task, its pre-render task and its live models.
 ///
 /// # Errors
 ///
-/// An HTTP client or the S3 store cannot be built, the saved pools, the habits or a model cannot
+/// An HTTP client cannot be built, the saved pools, the habits or a model cannot
 /// load, or `learn.file` is not a `.toml` or `.json` file.
 async fn start_live_app(
     config: &Config,
@@ -2022,23 +1989,8 @@ async fn start_live_app(
         tools,
         config.learn.responses,
     )?);
-    let runpod = runpod(config, secrets)?;
     let catalog = Arc::new(catalog);
-    let sources = (runpod, library);
-    start_app(config, catalog, pools, home, reasoner, plugins, sources).await
-}
-
-/// The `RunPod` trainer of `[train.runpod]` of `config` with the keys of `secrets`, when it is set.
-///
-/// # Errors
-///
-/// The HTTP client or the S3 store cannot be built.
-fn runpod(config: &Config, secrets: &Secrets) -> anyhow::Result<Option<Arc<dyn Trainer>>> {
-    let (Some(runpod), Some(keys)) = (&config.train.runpod, &secrets.runpod) else {
-        return Ok(None);
-    };
-    let trainer = RunPodTrainer::try_new(runpod, keys, config.model.dir.clone())?;
-    Ok(Some(Arc::new(trainer)))
+    start_app(config, catalog, pools, home, reasoner, plugins, library).await
 }
 
 /// The plugin request files in `learn.plugin_requests`, when it is set.
@@ -2082,8 +2034,7 @@ fn registry(config: &Config, plugins: Vec<Arc<dyn Plugin>>) -> Arc<Plugins> {
 }
 
 /// The app of [`start_app_with`] with System Two on `reasoner` and the plugin registry `plugins`,
-/// and with the `RunPod` trainer and the media library of `sources`, the tools of `plugins` and
-/// [`learned`].
+/// and with the media library `library`, the tools of `plugins` and [`learned`].
 ///
 /// # Errors
 ///
@@ -2095,12 +2046,12 @@ async fn start_app(
     home: Arc<dyn Home>,
     reasoner: Arc<dyn Reasoner>,
     plugins: Arc<Plugins>,
-    (runpod, library): Remotes,
+    library: Option<Arc<dyn MediaLibrary>>,
 ) -> anyhow::Result<Started> {
     let tools = plugins.tools();
     let system_two = system_two(config, Arc::clone(&reasoner), plugins);
     let (live, pools) = learned(config, &catalog, pools)?;
-    let extras = ((runpod, (tools, live)), library);
+    let extras = ((tools, live), library);
     start_app_with(config, catalog, pools, home, reasoner, system_two, extras).await
 }
 
@@ -2212,7 +2163,7 @@ fn start_background(
 /// The recorder of the utterances of `listener` on the log of `config` with the training trigger,
 /// its log writer task, the review of the log with the activation of `checks`, and the receiver
 /// of the error text of a failed `restore`. Starts the training trigger on the log with
-/// `reasoner`, `catalog`, the hot cache `cache`, the `RunPod` trainer of `checks`, the house and
+/// `reasoner`, `catalog`, the hot cache `cache`, the house and
 /// the mute desk `house` and the live models `models`, and the learned intent check of [`start_checks`] with the
 /// plugin tools, the activation and the request habits of `checks`. Also gives the two check tasks and the
 /// [`Shared`] of the trigger.
@@ -2226,7 +2177,7 @@ fn start_log(
     catalog: &Arc<Catalog>,
     reasoner: &Arc<dyn Reasoner>,
     cache: &watch::Receiver<StateCache>,
-    ((runpod, tools), learn): Activated,
+    (tools, learn): Activated,
     (house, models): (House, Arc<LiveModels>),
 ) -> anyhow::Result<(Recorder, Logged)> {
     let (log, last_id) = open_log(config)?;
@@ -2238,7 +2189,6 @@ fn start_log(
         &log,
         catalog,
         cache,
-        runpod,
         (house, models, stop, shared.clone()),
     )?;
     let (recorded, writer) = recorder(config, listener, &log, last_id, &trigger)?;
@@ -2341,7 +2291,7 @@ fn recorder(
 }
 
 /// The training trigger of `config` with the backoff `train.failure_backoff_s`, the process
-/// trainer, the `RunPod` trainer `runpod`, the ONNX loader, the stores of `train.state`,
+/// trainer and no `RunPod` trainer, the ONNX loader, the stores of `train.state`,
 /// `train.generated` and `learn.file`, the system time, `reasoner`, `log`, `catalog`, the hot
 /// cache `cache`, the house `home` and the mute desk `mutes`, the live models `models`, whose
 /// classifier the run swaps, and `stop`, which gets the error text of a failed `restore`. The run
@@ -2356,7 +2306,6 @@ fn trigger(
     log: &Arc<dyn InteractionLog>,
     catalog: &Arc<Catalog>,
     cache: &watch::Receiver<StateCache>,
-    runpod: Option<Arc<dyn Trainer>>,
     ((home, mutes, _), models, stop, shared): Pausing,
 ) -> anyhow::Result<Arc<Trigger>> {
     let train = &config.train;
@@ -2366,7 +2315,7 @@ fn trigger(
         state: Arc::new(FileStore::try_new(train.state.clone())?),
         log: Arc::clone(log),
         trainer: Arc::new(process_trainer(config)),
-        runpod,
+        runpod: None,
         loader: Arc::new(OnnxLoader),
         classifier: Arc::clone(models.classifier()),
         catalog: Arc::clone(catalog),
@@ -2476,7 +2425,7 @@ fn learned(
 /// `learn.file` is not a `.toml` or `.json` file.
 fn activation(
     config: &Config,
-    ((runpod, (tools, catalog)), (changes, habits)): Checks,
+    ((tools, catalog), (changes, habits)): Checks,
     tts: Arc<dyn TextToSpeech>,
     cache: &watch::Receiver<StateCache>,
 ) -> anyhow::Result<(Activation, Activated)> {
@@ -2488,7 +2437,7 @@ fn activation(
         catalog,
         clock: Arc::new(SystemClock),
     };
-    Ok((activation.clone(), ((runpod, tools), (activation, habits))))
+    Ok((activation.clone(), (tools, (activation, habits))))
 }
 
 /// The backfill of `config` with `reasoner`, and the pools task, the pre-render, the live catalog
@@ -3625,29 +3574,16 @@ mod tests {
         assert!(error.contains("HA_TOKEN"), "error has no variable: {error}");
     }
 
-    /// AC-13.8c-1.
+    /// AC-26.7-1.
     #[test]
-    fn ac_13_8c_1_no_section_needs_no_runpod_keys() -> anyhow::Result<()> {
-        let secrets = resolve(&ENVIRONMENT)?;
-        assert!(
-            secrets.runpod.is_none(),
-            "RunPod keys without [train.runpod]"
-        );
-        Ok(())
-    }
-
-    /// AC-13.8c-2.
-    #[test]
-    fn ac_13_8c_2_section_needs_the_s3_secret() {
+    fn ac_26_7_1_section_needs_no_runpod_variable() -> anyhow::Result<()> {
         let lines = VALID.lines().skip_while(|line| *line != "# [train.runpod]");
         let section: Vec<&str> = lines.map_while(|line| line.strip_prefix("# ")).collect();
         let text = VALID.replace(&format!("# {}", section.join("\n# ")), &section.join("\n"));
-        let keys = [("RUNPOD_API_KEY", "a"), ("RUNPOD_S3_KEY", "s")];
-        let variables = [ENVIRONMENT.as_slice(), &keys].concat();
-        let Err(error) = resolve_in(&text, &variables) else {
-            panic!("resolve without RUNPOD_S3_SECRET passed");
-        };
-        assert!(error.to_string().contains("RUNPOD_S3_SECRET"), "{error}");
+        let runpod = Config::parse(&text)?.train.runpod;
+        assert!(runpod.is_some(), "the text has no [train.runpod]");
+        resolve_in(&text, &ENVIRONMENT)?;
+        Ok(())
     }
 
     /// Runs `jarvis dataset jarvis.toml <out> <options>` and returns the text of `<out>`.
