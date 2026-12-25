@@ -628,7 +628,6 @@ pub fn training(holdout: f64, models: &Path) -> (Training, Arc<FakeTrainer>) {
         state: Arc::new(FakeStore::new(None)),
         log: Arc::<FakeLog>::default(),
         trainer: Arc::clone(&trainer) as _,
-        runpod: None,
         loader: Arc::new(FakeModelLoader::default()),
         classifier: Arc::new(CurrentClassifier::new(
             FIXTURE.to_owned(),

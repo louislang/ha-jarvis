@@ -1,10 +1,10 @@
-// Training: the trigger, the catalog release, the run, the local and RunPod attempts, the pause, the accept rule and the swap.
+// Training: the trigger, the catalog release, the run, the local attempt, the pause, the accept rule and the swap.
 module training {
   /// Where the current run trains.
-  type Run = Idle | Local | RunPod
+  type Run = Idle | Local
 
   /// A step of the model. A done step has the accuracy of the new model.
-  type Event = Init | Change | Release | AutoStart | VoiceStart | LocalDone(int) | LocalFail | RunpodDone(int) | RunpodFail
+  type Event = Init | Change | Release | AutoStart | VoiceStart | LocalDone(int) | LocalFail
 
   /// The change count that starts a run.
   pure val MIN = 2
@@ -14,9 +14,6 @@ module training {
 
   /// The largest drop of the accuracy that a new model can have: one level of `ACC`.
   pure val MARGIN = 1
-
-  /// A RunPod fallback is configured. `init` chooses it, `initLocal` sets false and no action changes it, so each check covers both values.
-  var RUNPOD: bool
 
   /// The change count.
   var changes: int
@@ -48,22 +45,17 @@ module training {
   /// The swaps, as the old and the new accuracy.
   var swaps: List[(int, int)]
 
-  /// The attempts of the current run, in order.
-  var attempts: List[Run]
-
   /// The last step.
   var lastAction: Event
 
-  /// Sets the history of step `e` and keeps `RUNPOD`.
+  /// Sets the history of step `e`.
   action record(e: Event): bool = all {
-    RUNPOD' = RUNPOD,
     prevAcc' = modelAcc,
     lastAction' = e,
   }
 
-  /// No run and no changes, with the fallback `runpod`. The installed model has the lowest accuracy.
-  action initWith(runpod: bool): bool = all {
-    RUNPOD' = runpod,
+  /// No run and no changes. The installed model has the lowest accuracy.
+  action init = all {
     changes' = 0,
     during' = 0,
     stale' = false,
@@ -74,21 +66,8 @@ module training {
     modelAcc' = 0,
     prevAcc' = 0,
     swaps' = List(),
-    attempts' = List(),
     lastAction' = Init,
   }
-
-  /// The start with or without a RunPod fallback.
-  action init = {
-    nondet runpod = Bool.oneOf()
-    initWith(runpod)
-  }
-
-  /// The start without a RunPod fallback, which the conformance test replays.
-  action initLocal = initWith(false)
-
-  /// The start with a RunPod fallback, which the conformance test replays.
-  action initRunPod = initWith(true)
 
   /// A new action mark.
   action change = all {
@@ -102,7 +81,6 @@ module training {
     ends' = ends,
     modelAcc' = modelAcc,
     swaps' = swaps,
-    attempts' = attempts,
   }
 
   /// A release with other intents or seed examples restarts Jarvis between runs, after an accepted run.
@@ -119,7 +97,6 @@ module training {
     ends' = ends,
     modelAcc' = modelAcc,
     swaps' = swaps,
-    attempts' = attempts,
   }
 
   /// Starts a run with a local attempt and pauses Jarvis.
@@ -131,7 +108,6 @@ module training {
     starts' = starts + 1,
     during' = 0,
     stale' = stale,
-    attempts' = List(Local),
     changes' = changes,
     ends' = ends,
     modelAcc' = modelAcc,
@@ -157,7 +133,6 @@ module training {
     during' = during,
     stale' = false,
     starts' = starts,
-    attempts' = attempts,
   }
 
   /// Ends the run with a failure. The model, the change count and `stale` stay.
@@ -170,7 +145,6 @@ module training {
     starts' = starts,
     modelAcc' = modelAcc,
     swaps' = swaps,
-    attempts' = attempts,
   }
 
   /// The local attempt gives a model of accuracy `a`.
@@ -181,37 +155,11 @@ module training {
     finish(a),
   }
 
-  /// The local attempt fails. With `RUNPOD`, the run continues on RunPod.
+  /// The local attempt fails, and the run ends with a failure.
   action localFail = all {
     runState == Local,
     record(LocalFail),
     paused' = false,
-    if (RUNPOD) all {
-      runState' = RunPod,
-      attempts' = attempts.append(RunPod),
-      changes' = changes,
-      during' = during,
-      stale' = stale,
-      starts' = starts,
-      ends' = ends,
-      modelAcc' = modelAcc,
-      swaps' = swaps,
-    } else failRun,
-  }
-
-  /// The RunPod attempt gives a model of accuracy `a`.
-  action runpodDone(a: int): bool = all {
-    runState == RunPod,
-    record(RunpodDone(a)),
-    paused' = paused,
-    finish(a),
-  }
-
-  /// The RunPod attempt fails.
-  action runpodFail = all {
-    runState == RunPod,
-    record(RunpodFail),
-    paused' = paused,
     failRun,
   }
 
@@ -225,13 +173,8 @@ module training {
       voiceStart,
       localDone(a),
       localFail,
-      runpodDone(a),
-      runpodFail,
     }
   }
-
-  /// The last step ended the run with a failure.
-  val finalFailure = lastAction == RunpodFail or (lastAction == LocalFail and runState == Idle)
 
   /// At most one run occurs at a time.
   val OneRun = starts - ends <= 1
@@ -242,23 +185,17 @@ module training {
   /// After a run, the count holds only the changes made during the run, and the catalog is not stale.
   val CountResetsAfterRun = match lastAction {
     | LocalDone(_) => changes == during and not(stale)
-    | RunpodDone(_) => changes == during and not(stale)
     | _ => true
   }
 
   /// A failed run keeps the installed model.
-  val FailureKeepsModel = finalFailure implies modelAcc == prevAcc
-
-  /// A run has at most one RunPod attempt, and only after a local failure.
-  val FallbackOnce = attempts.length() <= 2
-    and attempts.indices().forall(i => attempts[i] == (if (i == 0) Local else RunPod))
-    and (runState == RunPod implies attempts.length() == 2)
+  val FailureKeepsModel = lastAction == LocalFail implies modelAcc == prevAcc
 
   /// Jarvis pauses only for a local attempt.
   val PauseOnlyLocal = paused == (runState == Local)
 
   /// The invariants that `just quint` checks.
-  val allInvariants = OneRun and SwapWithinMargin and CountResetsAfterRun and FailureKeepsModel and FallbackOnce and PauseOnlyLocal
+  val allInvariants = OneRun and SwapWithinMargin and CountResetsAfterRun and FailureKeepsModel and PauseOnlyLocal
 
   /// A rejected run keeps the model and counts only the changes made during it.
   run ac_13_4_3_rejected_run_resets_count = init
