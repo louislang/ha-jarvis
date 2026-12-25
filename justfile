@@ -190,6 +190,7 @@ merge pr:
 release version:
     #!/usr/bin/env bash
     set -euo pipefail
+    git diff --quiet HEAD || { echo "Commit or stash the changes first." >&2; exit 1; }
     git fetch origin main
     git switch -c release-{{ version }} origin/main
     sed -i.old 's/^version = ".*"$/version = "{{ version }}"/' Cargo.toml
