@@ -18,6 +18,12 @@ const VIEW_FIELDS: &str = "title,headRefName,baseRefName,files,body,statusCheckR
 /// The documentation files outside `docs/`. A PR that changes only these and files in `docs/` is docs-only.
 const DOCS_FILES: [&str; 3] = ["README.md", "CLAUDE.md", ".github/pull_request_template.md"];
 
+/// The files that a release PR can change.
+const RELEASE_FILES: [&str; 3] = ["Cargo.toml", "Cargo.lock", "addon/config.yaml"];
+
+/// The files with the `version` field of a release.
+const VERSION_FILES: [&str; 2] = ["Cargo.toml", "addon/config.yaml"];
+
 /// The connections of a PR with the logins of the reviews, comments and reactions, each read as `author { login }`.
 const LOGIN_CONNECTIONS: [(&str, &str); 3] = [
     ("reviews", "author { login }"),
@@ -46,6 +52,8 @@ pub struct PullRequest {
     pub unresolved_threads: usize,
     /// The logins of the reviews, comments and reactions.
     pub logins: Vec<String>,
+    /// The `version` field of each of `VERSION_FILES` at the head of a release PR. Empty for other PRs.
+    pub versions: Vec<String>,
 }
 
 /// A failed merge condition.
@@ -66,8 +74,11 @@ pub enum Reason {
     Behind(usize),
     /// The title and the branch follow no kind of PR.
     Kind,
-    /// A file outside `docs/spec/` and `CLAUDE.md` in a spec PR.
-    SpecFile(String),
+    /// A file that the kind of PR does not permit: outside `docs/spec/` and `CLAUDE.md` in a spec PR, or outside
+    /// `RELEASE_FILES` in a release PR.
+    KindFile(String),
+    /// A version field of a release PR that is not the title version.
+    Version(String),
     /// The number of sentences in the `Summary` section, when it is not two or three.
     Sentences(usize),
     /// A `Co-Authored-By` or `Generated with` line.
@@ -110,14 +121,19 @@ fn failed_checks(pr: &PullRequest, required: &[&str]) -> Vec<Reason> {
         .collect()
 }
 
-/// The reasons about the review, the base, the title, the branch and the files of a spec PR.
+/// The reasons about the review, the base, the title, the branch, the files and the versions.
 fn pr_reasons(pr: &PullRequest) -> Vec<Reason> {
-    let spec = pr.title.starts_with("Spec: ");
-    let spec_files = pr
+    let kind_files = pr
         .files
         .iter()
-        .filter(|file| spec && !file.starts_with("docs/spec/") && *file != "CLAUDE.md")
-        .map(|file| Reason::SpecFile(file.clone()));
+        .filter(|file| !kind_permits(&pr.title, file))
+        .map(|file| Reason::KindFile(file.clone()));
+    let release = pr.title.strip_prefix("Release: ");
+    let versions = pr
+        .versions
+        .iter()
+        .filter(|version| release != Some(version.as_str()))
+        .map(|version| Reason::Version(version.clone()));
     let threads = pr.unresolved_threads;
     let single = [
         (threads > 0).then_some(Reason::UnresolvedThreads(threads)),
@@ -126,7 +142,17 @@ fn pr_reasons(pr: &PullRequest) -> Vec<Reason> {
         (pr.behind > 0).then_some(Reason::Behind(pr.behind)),
         (!follows_kind(&pr.title, &pr.branch)).then_some(Reason::Kind),
     ];
-    single.into_iter().flatten().chain(spec_files).collect()
+    let single = single.into_iter().flatten();
+    single.chain(kind_files).chain(versions).collect()
+}
+
+/// True when the kind of the PR with `title` permits a change of `file`.
+fn kind_permits(title: &str, file: &str) -> bool {
+    match title.split_once(' ') {
+        Some(("Spec:", _)) => file.starts_with("docs/spec/") || file == "CLAUDE.md",
+        Some(("Release:", _)) => RELEASE_FILES.contains(&file),
+        _ => true,
+    }
 }
 
 /// The reasons about the check boxes, the summary and the attribution lines of `body`.
@@ -167,6 +193,9 @@ fn is_codex(login: &str) -> bool {
 /// True when the title and the branch follow one kind of PR (`02-rules.md` section 7.1).
 fn follows_kind(title: &str, branch: &str) -> bool {
     let prefix = match title.split_once(' ').filter(|(_, rest)| !rest.is_empty()) {
+        Some(("Release:", version)) => {
+            return is_version(version) && branch == format!("release-{version}");
+        }
         Some(("Spec:", _)) => "spec-".to_owned(),
         Some(("Fix:", _)) => "fix-".to_owned(),
         Some((number, _)) if is_sub_phase(number) => format!("{number}-"),
@@ -186,6 +215,12 @@ fn is_sub_phase(number: &str) -> bool {
         .strip_suffix(|letter: char| letter.is_ascii_lowercase())
         .unwrap_or(part);
     is_number(phase) && is_number(digits)
+}
+
+/// True for `<major>.<minor>.<patch>`.
+fn is_version(version: &str) -> bool {
+    let parts: Vec<&str> = version.split('.').collect();
+    parts.len() == 3 && parts.iter().all(|part| is_number(part))
 }
 
 /// True for one or more ASCII digits.
@@ -247,7 +282,8 @@ pub fn guard_push(input: &str) -> ExitCode {
 
 /// Reads PR `number`, applies the merge rules and squash merges at the head commit that was read.
 fn merge(number: &str, path: &OsStr) -> Result<(), Vec<String>> {
-    let (pr, head) = read(number, path).map_err(|error| vec![error])?;
+    let (mut pr, head) = read(number, path).map_err(|error| vec![error])?;
+    pr.versions = versions(path, &pr.title, &head).map_err(|error| vec![error])?;
     if let Err(reasons) = merge_allowed(&pr, &jobs(CI)) {
         return Err(reasons.iter().map(|reason| format!("{reason:?}")).collect());
     }
@@ -290,6 +326,7 @@ fn read(number: &str, path: &OsStr) -> Result<(PullRequest, String), String> {
             .filter(|thread| thread["isResolved"] != true)
             .count(),
         logins: logins(path, number)?,
+        versions: Vec::new(),
     };
     Ok((pr, head))
 }
@@ -302,6 +339,30 @@ fn behind(path: &OsStr, head: &str) -> Result<usize, String> {
         .trim()
         .parse()
         .map_err(|error| format!("behind_by {behind:?}: {error}"))
+}
+
+/// The `version` field of each of `VERSION_FILES` at the commit `head` for a release PR with `title`, else none.
+fn versions(path: &OsStr, title: &str, head: &str) -> Result<Vec<String>, String> {
+    if !title.starts_with("Release: ") {
+        return Ok(Vec::new());
+    }
+    let raw = "Accept: application/vnd.github.raw+json";
+    VERSION_FILES
+        .iter()
+        .map(|file| {
+            let contents = format!("repos/{{owner}}/{{repo}}/contents/{file}?ref={head}");
+            Ok(version(&gh(path, &["api", &contents, "-H", raw])?))
+        })
+        .collect()
+}
+
+/// The value of the first `version = "<value>"` or `version: <value>` line of `text`, or an empty string.
+fn version(text: &str) -> String {
+    let value = text.lines().find_map(|line| {
+        line.strip_prefix("version = ")
+            .or_else(|| line.strip_prefix("version: "))
+    });
+    value.unwrap_or_default().trim_matches('"').to_owned()
 }
 
 /// The logins of the reviews, comments and reactions of PR `number`.
@@ -433,6 +494,7 @@ mod tests {
             checks: BTreeMap::from(REQUIRED.map(|name| (name.to_owned(), "SUCCESS".to_owned()))),
             unresolved_threads: 0,
             logins: vec!["chatgpt-codex-connector".to_owned()],
+            versions: Vec::new(),
         }
     }
 
@@ -624,7 +686,50 @@ mod tests {
         };
         assert_eq!(
             merge_allowed(&pr, &REQUIRED),
-            Err(vec![Reason::SpecFile("xtask/src/merge.rs".to_owned())])
+            Err(vec![Reason::KindFile("xtask/src/merge.rs".to_owned())])
+        );
+    }
+
+    /// A release PR of 1.0.0 with `files` and the versions of `Cargo.toml` and of the add-on.
+    fn release(files: &[&str], cargo: &str, addon: &str) -> PullRequest {
+        PullRequest {
+            files: files.iter().map(ToString::to_string).collect(),
+            versions: vec![
+                version(&format!("[package]\nversion = \"{cargo}\"\n")),
+                version(&format!("name: Jarvis\nversion: {addon}\n")),
+            ],
+            ..titled("Release: 1.0.0", "release-1.0.0")
+        }
+    }
+
+    /// A release PR changes only its three files, and both versions are the title version.
+    #[test]
+    fn ac_27_1_2_release_pr() {
+        let files = RELEASE_FILES;
+        assert_eq!(
+            merge_allowed(&release(&files, "1.0.0", "1.0.0"), &REQUIRED),
+            Ok(())
+        );
+        assert_eq!(
+            merge_allowed(
+                &release(&["Cargo.toml", "src/lib.rs"], "1.0.0", "1.0.0"),
+                &REQUIRED
+            ),
+            Err(vec![Reason::KindFile("src/lib.rs".to_owned())])
+        );
+        let short = PullRequest {
+            title: "Release: 1.0".to_owned(),
+            branch: "release-1.0".to_owned(),
+            ..release(&files, "1.0", "1.0")
+        };
+        assert_eq!(merge_allowed(&short, &REQUIRED), Err(vec![Reason::Kind]));
+        assert_eq!(
+            merge_allowed(&release(&files, "0.1.0", "1.0.0"), &REQUIRED),
+            Err(vec![Reason::Version("0.1.0".to_owned())])
+        );
+        assert_eq!(
+            merge_allowed(&release(&files, "1.0.0", "1.0.1"), &REQUIRED),
+            Err(vec![Reason::Version("1.0.1".to_owned())])
         );
     }
 
