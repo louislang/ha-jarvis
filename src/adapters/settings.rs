@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use serde_json::Value as Json;
 use toml_edit::Array;
 use toml_edit::DocumentMut;
+use toml_edit::Entry;
 use toml_edit::Item;
 use toml_edit::TableLike;
 use toml_edit::Value;
@@ -23,7 +24,7 @@ pub const RESTART: u8 = 75;
 const CRASHED: &str = "start after save crashed";
 
 /// The form fields in their groups, in the order of the form. No secret, path or URL is a field.
-pub const FIELDS: [(&str, &[&str]); 8] = [
+pub const FIELDS: [(&str, &[&str]); 9] = [
     (
         "Speech",
         &[
@@ -52,6 +53,7 @@ pub const FIELDS: [(&str, &[&str]); 8] = [
     ("Announce", &["announce.margin_ms", "announce.idle_wait_s"]),
     ("Habits", &["habits.half_life_days", "habits.min_score"]),
     ("Log", &["log.audio_days", "log.record_days"]),
+    ("TV", &["tv"]),
 ];
 
 /// The user file `settings.toml` beside the defaults `config`.
@@ -111,17 +113,30 @@ pub fn edit(
             continue;
         }
         let kind = field(merged, &name)?;
-        let (table, key) = name.split_once('.').unwrap_or_default();
         // `insert` would reset the decor of an existing key, so the entry keeps its comments. An
         // error drops the whole document, also a new empty entry.
-        let slot = section(&mut document, &name, table)?
-            .entry(key)
-            .or_insert(Item::None);
+        let slot = entry(&mut document, &name)?.or_insert(Item::None);
         *slot = converted(kind, slot.as_value(), &new)
             .map(Item::Value)
             .ok_or_else(|| format!("{name} needs a value of type {}", kind.type_str()))?;
     }
     Ok(document.to_string())
+}
+
+/// The entry of the field `name` in `document`: a key of its table, or a top-level key when
+/// `name` has no table.
+///
+/// # Errors
+///
+/// The table of `name` is not a table.
+fn entry<'document>(
+    document: &'document mut DocumentMut,
+    name: &str,
+) -> Result<Entry<'document>, String> {
+    match name.split_once('.') {
+        Some((table, key)) => Ok(section(document, name, table)?.entry(key)),
+        None => Ok(document.entry(name)),
+    }
 }
 
 /// The table `table` of `document`, added when `document` has none.
@@ -181,8 +196,10 @@ fn field<'merged>(
     if !FIELDS.iter().any(|(_, names)| names.contains(&name)) {
         return Err(format!("{name} is not a settings field"));
     }
-    let (table, key) = name.split_once('.').unwrap_or_default();
-    let value = merged.get(table).and_then(|table| table.get(key));
+    let value = match name.split_once('.') {
+        Some((table, key)) => merged.get(table).and_then(|table| table.get(key)),
+        None => merged.get(name),
+    };
     value.ok_or_else(|| format!("{name} is missing"))
 }
 
@@ -389,7 +406,8 @@ mod tests {
             14,
             2.0,
             30,
-            90
+            90,
+            ""
         ]);
         assert_eq!(values, file, "values of the file");
         Ok(())

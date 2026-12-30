@@ -978,13 +978,10 @@ mod tests {
     /// The pools of the repository.
     const RESPONSES: &str = include_str!("../../responses.toml");
 
-    /// The intent catalog of the repository.
-    const INTENTS: &str = include_str!("../../intents.toml");
-
     /// The result of `validate_pools` for the repository files after `change`.
     fn validate(change: impl FnOnce(&mut Pools, &mut Catalog)) -> Result<(), PoolError> {
         let mut pools = repository_pools();
-        let mut catalog = toml::from_str(INTENTS).expect("intents.toml is a catalog");
+        let mut catalog = crate::testing::fakes::catalog();
         change(&mut pools, &mut catalog);
         validate_pools(&pools, &catalog)
     }
@@ -1013,7 +1010,7 @@ mod tests {
     #[test]
     fn ac_15_9e_1_each_command_pool_has_an_address_response() {
         let pools = repository_pools();
-        let catalog: Catalog = toml::from_str(INTENTS).expect("intents.toml is a catalog");
+        let catalog: Catalog = crate::testing::fakes::catalog();
         let intents = catalog.intents.iter();
         let commands = intents.filter(|intent| matches!(intent.kind, Kind::Command));
         for intent in commands {
@@ -1204,7 +1201,7 @@ mod tests {
     #[test]
     fn ac_19_5_1_timer_intents_and_pools_are_valid() {
         let pools = repository_pools();
-        let catalog: Catalog = toml::from_str(INTENTS).expect("intents.toml is a catalog");
+        let catalog: Catalog = crate::testing::fakes::catalog();
         let timers = catalog
             .intents
             .iter()
@@ -1236,7 +1233,7 @@ mod tests {
     #[test]
     fn ac_20_6_1_mute_intent_and_pool_are_valid() {
         assert_eq!(validate(|_, _| {}), Ok(()));
-        let mut catalog: Catalog = toml::from_str(INTENTS).expect("intents.toml is a catalog");
+        let mut catalog: Catalog = crate::testing::fakes::catalog();
         assert_eq!(catalog::validate_catalog(&catalog), Ok(()));
         let mute = catalog
             .intents
@@ -1480,7 +1477,7 @@ mod tests {
     /// AC-21.1-7.
     #[test]
     fn ac_21_1_7_tv_resume_and_rewind_are_valid() {
-        let catalog: Catalog = toml::from_str(INTENTS).expect("intents.toml is a catalog");
+        let catalog: Catalog = crate::testing::fakes::catalog();
         let names = ["tv_resume", "tv_rewind"];
         let found = names.iter().filter_map(|name| catalog.intent(name));
         assert_eq!(found.count(), 2, "intents.toml has tv_resume and tv_rewind");

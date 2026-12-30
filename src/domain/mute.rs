@@ -237,7 +237,7 @@ mod tests {
 
     /// The answer to `plan` for a `mute` request with the duration slot `duration`.
     fn answered(plan: &Plan, duration: Option<&str>) -> (String, Option<ServiceCall>) {
-        let catalog = crate::load_catalog(Path::new("intents.toml")).expect("a catalog");
+        let catalog = crate::testing::fakes::catalog();
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog).expect("pools");
         let rng = &mut StdRng::seed_from_u64(1);
         let Decision::Reply { reply, call } = answer(plan, &request(duration), &pools, rng) else {

@@ -561,7 +561,7 @@ mod tests {
     impl MuteDriver {
         /// A driver with both switches `off`, no calls and no mutes.
         fn new() -> Self {
-            let catalog = crate::load_catalog(Path::new("intents.toml")).expect("a catalog");
+            let catalog = crate::testing::fakes::catalog();
             let pools = crate::load_pools(Path::new("responses.toml"), &catalog).expect("pools");
             let (runtime, home) = (paused(), Arc::new(FakeHome::default()));
             let clock = Arc::new(SetClock(Mutex::new(Timestamp::UNIX_EPOCH)));

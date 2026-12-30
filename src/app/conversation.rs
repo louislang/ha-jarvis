@@ -2974,8 +2974,7 @@ mod tests {
 
     /// The catalog of `intents.toml` as a live catalog.
     fn intents() -> Arc<ArcSwap<Catalog>> {
-        let catalog = toml::from_str(include_str!("../../intents.toml")).expect("it is a catalog");
-        Arc::new(ArcSwap::from_pointee(catalog))
+        Arc::new(ArcSwap::from_pointee(fakes::catalog()))
     }
 
     /// A conversation with `pools`, `queues`, `classifier` and `reasoner`, the backfill of
@@ -5113,7 +5112,7 @@ mod tests {
         let home = Arc::new(FakeHome::default());
         let (_cache, _changes, conversation) =
             still_with(&home, "idle", classifier, Arc::default());
-        let catalog = crate::load_catalog(Path::new("intents.toml"))?;
+        let catalog = fakes::catalog();
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
         let pools = Arc::new(ArcSwap::from_pointee(pools));
         let (trigger, trainer) = fakes::trigger(Path::new("unused"));
@@ -5183,7 +5182,7 @@ mod tests {
     /// The reply after `conversation` with the pools of `responses.toml` handles `text` from the
     /// kitchen satellite and its work ends.
     async fn spoken(mut conversation: Conversation, text: &str) -> anyhow::Result<String> {
-        let catalog = crate::load_catalog(Path::new("intents.toml"))?;
+        let catalog = fakes::catalog();
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
         conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
         let context = Context {
@@ -5453,7 +5452,7 @@ mod tests {
         let (_cache, _changes, mut conversation) =
             still_with(home, "idle", classifier, Arc::default());
         conversation.titles().store(Arc::new(titles));
-        let catalog = crate::load_catalog(Path::new("intents.toml"))?;
+        let catalog = fakes::catalog();
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
         conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
         Ok(conversation)
@@ -6382,7 +6381,7 @@ mod tests {
         }
         let (cache, _changes, mut conversation) =
             still_with(home, "idle", classifier, Arc::default());
-        let catalog = crate::load_catalog(Path::new("intents.toml")).expect("a catalog");
+        let catalog = fakes::catalog();
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog).expect("pools");
         conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
         let desk = TimerDesk::new(Arc::clone(store) as _, 0.85).await;
@@ -7108,7 +7107,7 @@ mod tests {
         let classifier = scripted(labels);
         let (cache, _, mut conversation) =
             still_with(home, "idle", classifier, Arc::clone(reasoner));
-        let catalog = crate::load_catalog(Path::new("intents.toml"))?;
+        let catalog = fakes::catalog();
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
         conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
         Ok((cache, conversation))
@@ -7352,7 +7351,7 @@ mod tests {
         let (cache, _changes, mut conversation) =
             still_with(&home, "idle", Arc::new(classifier), Arc::default());
         cache.send_modify(change);
-        let catalog = crate::load_catalog(Path::new("intents.toml"))?;
+        let catalog = fakes::catalog();
         let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
         conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
         let context = Context {
@@ -7416,6 +7415,28 @@ mod tests {
                 "{device:?}"
             );
         }
+        Ok(())
+    }
+
+    /// AC-27.3-3.
+    #[tokio::test(start_paused = true)]
+    async fn ac_27_3_3_no_tv_sends_tv_pause_to_system_two() -> anyhow::Result<()> {
+        let (home, reasoner) = (Arc::default(), Arc::<FakeReasoner>::default());
+        let tv_pause = classifier(Some("tv_pause"));
+        let (_cache, _changes, mut conversation) =
+            still_with(&home, "idle", tv_pause, Arc::clone(&reasoner));
+        let catalog = crate::load_catalog(Path::new("intents.toml"), "")?;
+        let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
+        conversation.pools = Arc::new(ArcSwap::from_pointee(pools));
+        conversation.catalog = Arc::new(ArcSwap::from_pointee(catalog));
+        let context = Context {
+            device_id: Some(KITCHEN.to_owned()),
+            ..Context::default()
+        };
+        let handled = conversation.handle("pause the tv", context).await?;
+        assert!(handled.after.is_none(), "System Two answers in the reply");
+        assert_eq!(reasoner.questions(), ["pause the tv"]);
+        assert_eq!(home.calls(), []);
         Ok(())
     }
 

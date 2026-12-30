@@ -640,7 +640,7 @@ mod tests {
 
     /// Returns the catalog of `intents.toml`.
     fn catalog() -> Catalog {
-        toml::from_str(INTENTS).expect("intents.toml is a catalog")
+        crate::testing::fakes::catalog()
     }
 
     /// Returns `validate_catalog` of `intents.toml` after `change` modifies its intents.
@@ -862,7 +862,7 @@ mod tests {
     /// AC-21.2-6.
     #[test]
     fn ac_21_2_6_resume_intent_and_pool_are_valid() -> anyhow::Result<()> {
-        let catalog = crate::load_catalog(std::path::Path::new("intents.toml"))?;
+        let catalog = crate::testing::fakes::catalog();
         crate::load_pools(std::path::Path::new("responses.toml"), &catalog)?;
         let resume = catalog.intent("resume").expect("a resume");
         assert!(resume.service.is_none());
@@ -872,7 +872,7 @@ mod tests {
     /// AC-22.2-4.
     #[test]
     fn ac_22_2_4_shuffle_intents_and_pools_are_valid() -> anyhow::Result<()> {
-        let catalog = crate::load_catalog(std::path::Path::new("intents.toml"))?;
+        let catalog = crate::testing::fakes::catalog();
         crate::load_pools(std::path::Path::new("responses.toml"), &catalog)?;
         let service = Some("media_player.shuffle_set");
         let shuffles = catalog.intents.iter();
