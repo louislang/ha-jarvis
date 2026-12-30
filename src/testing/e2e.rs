@@ -373,8 +373,8 @@ async fn stream_audio(
 }
 
 /// The configuration of `device` (`01-architecture.md` section 9) with the data files in
-/// `folder` and `input_gain`: `jarvis.toml` on CUDA, the configuration of a CPU machine on the
-/// CPU.
+/// `folder`, `input_gain` and the TV of the reference house: `jarvis.toml` on CUDA, the
+/// configuration of a CPU machine on the CPU.
 ///
 /// # Errors
 ///
@@ -388,6 +388,7 @@ fn config(device: Device, folder: &Path, input_gain: u16) -> anyhow::Result<Conf
     config.train.generated = folder.join("generated.json");
     config.learn.file = folder.join("learned.toml");
     config.asr.input_gain = input_gain;
+    "media_player.living_room".clone_into(&mut config.tv);
     if device == Device::Cuda {
         return Ok(config);
     }
