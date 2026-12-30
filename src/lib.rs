@@ -35,6 +35,7 @@ use futures::future::OptionFuture;
 use jiff::SignedDuration;
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde_json::Value;
 use tempfile::NamedTempFile;
 use tokio::io::AsyncRead;
@@ -458,13 +459,35 @@ impl Config {
         Ok(())
     }
 
-    /// Reads and parses the configuration file at `path`.
+    /// Reads the defaults at `path`, merges `settings.toml` of the same folder over them when it
+    /// exists, then deserializes and validates the result.
     ///
     /// # Errors
     ///
-    /// The file cannot be read, or [`Config::parse`] fails.
+    /// A file cannot be read or is not TOML, a field is unknown, absent or of the wrong type, or
+    /// [`Config::validate`] fails.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        Self::parse(&read(path)?)
+        let mut defaults: toml::Table = toml::from_str(&read(path)?)?;
+        let settings = path.with_file_name("settings.toml");
+        if settings.exists() {
+            merge(&mut defaults, toml::from_str(&read(&settings)?)?);
+        }
+        let config: Self = toml::Value::Table(defaults).try_into()?;
+        config.validate()?;
+        Ok(config)
+    }
+}
+
+/// Puts each key of `settings` into `defaults`. Two tables merge, and each other value replaces
+/// the default.
+fn merge(defaults: &mut toml::Table, settings: toml::Table) {
+    for (key, value) in settings {
+        match (defaults.get_mut(&key), value) {
+            (Some(toml::Value::Table(default)), toml::Value::Table(table)) => merge(default, table),
+            (_, value) => {
+                defaults.insert(key, value);
+            }
+        }
     }
 }
 
@@ -514,7 +537,9 @@ pub struct AsrConfig {
     pub decoder: String,
     /// The file name of the joiner in the model folder.
     pub joiner: String,
-    /// The folder of the offline transducer of the second pass, or `None` for no second pass.
+    /// The folder of the offline transducer of the second pass, or `None` for no second pass. An
+    /// empty path is `None`.
+    #[serde(default, deserialize_with = "non_empty")]
     pub second_pass_dir: Option<PathBuf>,
     /// The Silero VAD model file.
     pub vad_model: PathBuf,
@@ -533,6 +558,16 @@ pub struct AsrConfig {
     /// The factor of each input sample before the VAD and both passes.
     #[serde(default = "default_input_gain")]
     pub input_gain: u16,
+}
+
+/// The path of `deserializer`, or `None` when the path is absent or empty.
+///
+/// # Errors
+///
+/// The value is not a path.
+fn non_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<PathBuf>, D::Error> {
+    let path: Option<PathBuf> = Option::deserialize(deserializer)?;
+    Ok(path.filter(|path| !path.as_os_str().is_empty()))
 }
 
 /// The `asr.input_gain` of a configuration without it: no gain.
@@ -3466,6 +3501,80 @@ mod tests {
     #[test]
     fn ac_18_7_6_jarvis_toml_waits_30_s_for_an_ha_call() -> anyhow::Result<()> {
         assert_eq!(Config::parse(VALID)?.ha.request_timeout_ms, 30000);
+        Ok(())
+    }
+
+    /// The `settings.toml` of a CPU host, as in the README.
+    const CPU_SETTINGS: &str = "device = \"cpu\"\n[asr]\nencoder = \"encoder.int8.onnx\"\n\
+        decoder = \"decoder.int8.onnx\"\njoiner = \"joiner.int8.onnx\"\nsecond_pass_dir = \"\"\n\
+        early_commit_ms = 250\n";
+
+    /// `Config::load` of `defaults` as `jarvis.toml` in a new folder, with `settings` as
+    /// `settings.toml` beside it when it is `Some`.
+    fn load_with(defaults: &str, settings: Option<&str>) -> anyhow::Result<Config> {
+        let folder = tempfile::tempdir()?;
+        if let Some(settings) = settings {
+            fs::write(folder.path().join("settings.toml"), settings)?;
+        }
+        Config::load(&config_in(folder.path(), defaults)?)
+    }
+
+    /// AC-27.2-1.
+    #[test]
+    fn ac_27_2_1_without_settings_the_load_gives_the_defaults() -> anyhow::Result<()> {
+        assert_eq!(load_with(VALID, None)?, Config::parse(VALID)?);
+        Ok(())
+    }
+
+    /// AC-27.2-2.
+    #[test]
+    fn ac_27_2_2_a_setting_changes_only_its_field() -> anyhow::Result<()> {
+        let mut expected = Config::parse(VALID)?;
+        expected.tts.voice = 3;
+        assert_eq!(load_with(VALID, Some("[tts]\nvoice = 3\n"))?, expected);
+        Ok(())
+    }
+
+    /// AC-27.2-3. `jarvis.toml` without `input_gain` is the old defaults.
+    #[test]
+    fn ac_27_2_3_a_new_default_reaches_the_load() -> anyhow::Result<()> {
+        let settings = Some("[tts]\nvoice = 3\n");
+        let line = VALID
+            .lines()
+            .find(|line| line.starts_with("input_gain"))
+            .context("jarvis.toml has no input_gain")?;
+        let old = load_with(&VALID.replace(line, ""), settings)?;
+        let new = load_with(VALID, settings)?;
+        assert_eq!((old.asr.input_gain, new.asr.input_gain), (1, 4));
+        assert_eq!(new.tts.voice, 3);
+        Ok(())
+    }
+
+    /// AC-27.2-4.
+    #[test]
+    fn ac_27_2_4_an_array_replaces_the_default() -> anyhow::Result<()> {
+        let config = load_with(VALID, Some("[dialog]\ncancel = [\"stop\"]\n"))?;
+        assert_eq!(config.dialog.cancel, ["stop"]);
+        Ok(())
+    }
+
+    /// AC-27.2-5.
+    #[test]
+    fn ac_27_2_5_an_unknown_setting_fails_the_load_with_its_name() {
+        let error =
+            load_with(VALID, Some("[asr]\ncolour = 1\n")).expect_err("`colour` is not a field");
+        assert!(format!("{error:#}").contains("colour"), "error: {error:#}");
+    }
+
+    /// AC-27.2-6. Without a second pass, `transcribe` gives `None`, so the transcript is the
+    /// first-pass text.
+    #[tokio::test]
+    async fn ac_27_2_6_an_empty_second_pass_dir_starts_with_no_second_pass() -> anyhow::Result<()> {
+        let config = load_with(VALID, Some(CPU_SETTINGS))?;
+        assert_eq!(config.asr.second_pass_dir, None);
+        let stt = SherpaStt::try_new(&config.asr, config.device)?;
+        let audio = fakes::speech("turn on the lights").await?;
+        assert_eq!(stt.transcribe(&audio.samples)?, None);
         Ok(())
     }
 

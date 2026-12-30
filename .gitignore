@@ -3,6 +3,11 @@
 /models/
 /.venv/
 /jarvis.local.toml
+/settings.toml
+/settings.toml.bak
+/settings.toml.trying
+/settings.toml.rollback
+/jarvis.env
 /jarvis.toml.bak
 /jarvis.toml.trying
 /jarvis.toml.rollback

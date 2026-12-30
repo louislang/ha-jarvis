@@ -573,11 +573,28 @@ fn ac_0_1_6_ci_runs_checks() {
 /// Git ignores build output, models and data files.
 #[test]
 fn ac_0_1_7_git_ignores_generated_files() {
+    assert_ignored(&IGNORED);
+}
+
+/// Git ignores your settings, the files of the settings form and the tokens.
+#[test]
+fn ac_27_2_7_git_ignores_settings_files() {
+    assert_ignored(&[
+        "settings.toml",
+        "settings.toml.bak",
+        "settings.toml.trying",
+        "settings.toml.rollback",
+        "jarvis.env",
+    ]);
+}
+
+/// Asserts that `git check-ignore` ignores each of `paths`, with no global excludes file.
+fn assert_ignored(paths: &[&str]) {
     let mut arguments = vec!["-c", "core.excludesFile=/dev/null", "check-ignore"];
-    arguments.extend(IGNORED);
+    arguments.extend(paths);
     let ignored = stdout_in_root("git", &arguments);
     let lines: Vec<&str> = ignored.lines().collect();
-    assert_eq!(lines, IGNORED);
+    assert_eq!(lines, paths);
 }
 
 /// The toolchain is one fixed version with the required components.
