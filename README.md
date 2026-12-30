@@ -61,9 +61,21 @@ Steps:
 4. On a GPU host, run `just gpu-models`. It needs the fp16 speech models in `/opt/jarvis-models/fp16/`. No download has them: convert them once from the fp32 exports, as `docs/spec/phase-06.md` sub-phases 6.6c and 6.7 describe.
 5. Build the System One model with `just install-python`, then `just fixture-model`.
 6. Edit `jarvis.toml`: set `ha.url`, `plugins.plex.url` and `mqtt.url` (your MQTT broker, for example the Mosquitto broker app of HA). Remove the `[plugins.plex]` section if you have no Plex, and the `[mqtt]` section if you want no status entity. Set `learn.plugin_requests` to a folder that Jarvis can write and Claude Code can read, or remove it to write no plugin requests. The people of the house are the `person` entities of HA, so `jarvis.toml` lists no people. Jarvis finds their phone and watch trackers from HA: the `device_tracker` entities of the person, and on each tracker device the sensor whose state is an area name and the sensor with the unit `m`. Jarvis also finds the presence sensors of each satellite: the `binary_sensor` entities on the satellite device with the device class `occupancy`, `presence` or `motion`. Set the device class in HA. The TV intents of `intents.toml` act on the Apple TV `media_player.living_room` from each room. If your TV player has another entity ID, change their `entity`.
-7. On a host without a GPU, copy `jarvis.toml` to `jarvis.local.toml` and use that file. In it, set `device = "cpu"`, change `.fp16.` to `.int8.` in `asr.encoder`, `asr.decoder` and `asr.joiner`, and remove `second_pass_dir`. When the audio does not come from the satellites, remove `input_gain`, so the gain is 1.
+7. On a host without a GPU, create `settings.toml` beside `jarvis.toml` with the keys below. Each start merges `settings.toml` over `jarvis.toml`: tables merge key by key, and each other value replaces the default. An upgrade replaces `jarvis.toml` and keeps `settings.toml`. An empty `second_pass_dir` turns off the second pass. When the audio does not come from the satellites, also set `input_gain = 1` in `[asr]`.
+
+   ```toml
+   device = "cpu"
+
+   [asr]
+   encoder = "encoder.int8.onnx"
+   decoder = "decoder.int8.onnx"
+   joiner = "joiner.int8.onnx"
+   second_pass_dir = ""
+   early_commit_ms = 250
+   ```
+
 8. Create `jarvis.env` with `HA_TOKEN=...`, `OPENAI_API_KEY=...`, `JARVIS_WEB_TOKEN=...` (a random token for the review API from `openssl rand -hex 32`) and, for Plex, `PLEX_TOKEN=...`. For `[mqtt]`, add `MQTT_USERNAME=...` and `MQTT_PASSWORD=...` of a broker user. Training runs only on the local device and needs no RunPod variable. Add `LD_LIBRARY_PATH=<folder>` and `ORT_DYLIB_PATH=<folder>/libonnxruntime.so`, where `<folder>` is the repository folder.
-9. Start Jarvis: `set -a; . ./jarvis.env; set +a; ./jarvis serve jarvis.toml` (or `jarvis.local.toml`). It listens on port 10700 (Wyoming) and port 10701 (review page and API). After the first HA snapshot, it logs a discovery report: one `discovery:` line for each satellite with its presence sensors, and one for each HA person with their trackers. A device tracker without both sensors shows as `(untracked)`.
+9. Start Jarvis: `set -a; . ./jarvis.env; set +a; ./jarvis serve jarvis.toml`. It listens on port 10700 (Wyoming) and port 10701 (review page and API). After the first HA snapshot, it logs a discovery report: one `discovery:` line for each satellite with its presence sensors, and one for each HA person with their trackers. A device tracker without both sensors shows as `(untracked)`.
 10. In Home Assistant, add the Wyoming Protocol integration with the host of Jarvis and port 10700.
 11. Create an Assist pipeline with Jarvis as the conversation agent, speech-to-text and text-to-speech. Turn off "Prefer handling commands locally". Select this pipeline on your satellites.
 12. For the Jarvis tab, open Settings, Apps in HA (Add-ons before HA 2026.2), open the app store, open Repositories and add `https://github.com/louislang/ha-jarvis`. Install the app Jarvis. Set the option `url` to the web server of Jarvis, for example `http://192.168.1.65:10701`, and the option `token` to the value of `JARVIS_WEB_TOKEN`. Start the app and turn on "Show in sidebar".
