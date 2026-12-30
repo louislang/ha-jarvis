@@ -467,15 +467,41 @@ impl Config {
     /// A file cannot be read or is not TOML, a field is unknown, absent or of the wrong type, or
     /// [`Config::validate`] fails.
     pub fn load(path: &Path) -> anyhow::Result<Self> {
-        let mut defaults: toml::Table = toml::from_str(&read(path)?)?;
-        let settings = path.with_file_name("settings.toml");
-        if settings.exists() {
-            merge(&mut defaults, toml::from_str(&read(&settings)?)?);
-        }
-        let config: Self = toml::Value::Table(defaults).try_into()?;
+        Self::from_merged(merged(path, &user_text(path)?)?)
+    }
+
+    /// Deserializes and validates the merged configuration `merged`.
+    ///
+    /// # Errors
+    ///
+    /// A field is unknown, absent or of the wrong type, or [`Config::validate`] fails.
+    fn from_merged(merged: toml::Table) -> anyhow::Result<Self> {
+        let config: Self = toml::Value::Table(merged).try_into()?;
         config.validate()?;
         Ok(config)
     }
+}
+
+/// The text of `settings.toml` beside the defaults at `path`, or no text without that file.
+///
+/// # Errors
+///
+/// The file exists and cannot be read.
+fn user_text(path: &Path) -> anyhow::Result<String> {
+    let user = adapters::settings::user_file(path);
+    let text = user.exists().then(|| read(&user));
+    Ok(text.transpose()?.unwrap_or_default())
+}
+
+/// The defaults at `path` with `settings`, the text of `settings.toml`, merged over them.
+///
+/// # Errors
+///
+/// The defaults cannot be read, or a text is not TOML.
+fn merged(path: &Path, settings: &str) -> anyhow::Result<toml::Table> {
+    let mut defaults: toml::Table = toml::from_str(&read(path)?)?;
+    merge(&mut defaults, toml::from_str(settings)?);
+    Ok(defaults)
 }
 
 /// Puts each key of `settings` into `defaults`. Two tables merge, and each other value replaces
@@ -867,9 +893,9 @@ fn shared((_, mutes, clips): &House) -> Shared {
 }
 
 /// The `Control` of the root: the status channel, the activity and the configuration file that
-/// `run` got.
+/// `run` got, with the user file `settings.toml` beside it.
 struct Controller {
-    /// The configuration file.
+    /// The configuration file of the defaults.
     config: PathBuf,
     /// The sender of the status channel.
     status: watch::Sender<Status>,
@@ -886,7 +912,7 @@ struct Controller {
 impl Controller {
     /// The control of `config` on `shared`. Sets the message of the last rollback.
     fn new(config: PathBuf, shared: Shared) -> Self {
-        let message = adapters::settings::rolled_back(&config);
+        let message = adapters::settings::rolled_back(&adapters::settings::user_file(&config));
         shared.status.send_modify(|status| status.message = message);
         Self {
             status: shared.status,
@@ -898,20 +924,22 @@ impl Controller {
         }
     }
 
-    /// Writes the configuration file with `changes` after the checks of the start, and keeps the
-    /// old file as the backup. First removes the reason of an earlier rollback, so that a failure
-    /// there leaves both files unchanged.
+    /// Writes the user file with `changes` after the checks of the start on its merge over the
+    /// defaults, and keeps the old text as the backup. First removes the reason of an earlier
+    /// rollback, so that a failure there leaves both files unchanged.
     ///
     /// # Errors
     ///
-    /// The file cannot be read or written, or `edit` or `Config::parse` fails.
+    /// A file cannot be read or written, or `edit` or the check of the merge fails.
     fn written(&self, changes: BTreeMap<String, Value>) -> Result<(), Refusal> {
-        let text = read(&self.config).map_err(invalid)?;
-        let new = adapters::settings::edit(&text, changes).map_err(Refusal::Invalid)?;
-        Config::parse(&new).map_err(invalid)?;
-        adapters::settings::clear_rollback(&self.config)
-            .and_then(|()| write_atomic(&adapters::settings::beside(&self.config, ".bak"), &text))
-            .and_then(|()| write_atomic(&self.config, &new))
+        let user = adapters::settings::user_file(&self.config);
+        let text = user_text(&self.config).map_err(invalid)?;
+        let before = merged(&self.config, &text).map_err(invalid)?;
+        let new = adapters::settings::edit(&text, &before, changes).map_err(Refusal::Invalid)?;
+        Config::from_merged(merged(&self.config, &new).map_err(invalid)?).map_err(invalid)?;
+        adapters::settings::clear_rollback(&user)
+            .and_then(|()| write_atomic(&adapters::settings::beside(&user, ".bak"), &text))
+            .and_then(|()| write_atomic(&user, &new))
             .map_err(invalid)
     }
 
@@ -955,7 +983,7 @@ impl Control for Controller {
     }
 
     fn settings(&self) -> anyhow::Result<Vec<Setting>> {
-        adapters::settings::read(&read(&self.config)?)
+        adapters::settings::read(&merged(&self.config, &user_text(&self.config)?)?)
     }
 
     fn save(&self, changes: BTreeMap<String, Value>) -> Result<(), Refusal> {
@@ -1762,18 +1790,18 @@ where
 ///
 /// The marker of the trial start cannot be removed.
 fn stopped(file: &Path) -> anyhow::Result<Ended> {
-    adapters::settings::cancel(file)?;
+    adapters::settings::cancel(&adapters::settings::user_file(file))?;
     Ok(Ended::Stop)
 }
 
-/// Rolls back or marks the trial start with `adapters::settings::begin`, then loads the
-/// configuration file `config`.
+/// Rolls back or marks the trial start of the user file beside `config` with
+/// `adapters::settings::begin`, then loads the configuration file `config`.
 ///
 /// # Errors
 ///
 /// A file of the trial start cannot change, or [`Config::load`] fails.
 fn begin(config: &Path) -> anyhow::Result<Config> {
-    adapters::settings::begin(config).context(NoRestart)?;
+    adapters::settings::begin(&adapters::settings::user_file(config)).context(NoRestart)?;
     Config::load(config)
 }
 
@@ -1883,7 +1911,7 @@ async fn serve_web(
     tracker: &TaskTracker,
 ) -> anyhow::Result<oneshot::Sender<()>> {
     let listener = TcpListener::bind(web.listen).await?;
-    adapters::settings::confirm(&control.config)?;
+    adapters::settings::confirm(&adapters::settings::user_file(&control.config))?;
     let (stop, stopped) = oneshot::channel();
     let web = adapters::web::Web {
         review: Arc::new(review),
@@ -2684,9 +2712,9 @@ fn start_report(cache: &watch::Receiver<StateCache>) {
 }
 
 /// Sets a panic hook that, after the default hook, exits with `adapters::settings::panic_code`
-/// of `config` when the main thread panics.
+/// of the user file beside `config` when the main thread panics.
 fn exit_on_panic(config: &Path) {
-    let (file, default) = (config.to_owned(), panic::take_hook());
+    let (file, default) = (adapters::settings::user_file(config), panic::take_hook());
     panic::set_hook(Box::new(move |info| {
         default(info);
         // A panic of a `tokio` task is an error of `run`.
@@ -2786,12 +2814,13 @@ impl fmt::Display for NoRestart {
 }
 
 /// `served`, the result of `serve` with the configuration file `config`, or `Restart` after an
-/// error of the trial start, which goes to `<config>.trying`.
+/// error of the trial start, which goes to `settings.toml.trying` beside `config`.
 fn trial(config: &Path, served: anyhow::Result<Ended>) -> anyhow::Result<Ended> {
+    let user = adapters::settings::user_file(config);
     match served {
         Err(error)
             if !error.is::<NoRestart>()
-                && adapters::settings::failed_trial(config, &format!("{error:#}")) =>
+                && adapters::settings::failed_trial(&user, &format!("{error:#}")) =>
         {
             eprintln!("{error:#}");
             Ok(Ended::Restart)
@@ -5062,13 +5091,18 @@ mod tests {
         BTreeMap::from([(name.to_owned(), value)])
     }
 
+    /// The file `settings.toml<suffix>` beside `config`.
+    fn user_beside(config: &Path, suffix: &str) -> PathBuf {
+        adapters::settings::beside(&adapters::settings::user_file(config), suffix)
+    }
+
     /// AC-12.9e-1.
     #[test]
     fn ac_12_9e_1_save_writes_the_value_and_settings_reads_it() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
         let control = controller(folder.path())?;
         assert_eq!(control.save(change("asr.endpoint_ms", json!(700))), Ok(()));
-        let text = fs::read_to_string(&control.config)?;
+        let text = read(&adapters::settings::user_file(&control.config))?;
         assert!(text.contains("endpoint_ms = 700"), "{text}");
         let settings = control.settings()?;
         let endpoint = settings
@@ -5083,11 +5117,9 @@ mod tests {
     fn ac_12_9e_2_save_refuses_what_parse_refuses_and_keeps_the_file() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
         let control = controller(folder.path())?;
-        let changes = change("asr.early_commit_ms", json!(700));
-        let edited =
-            adapters::settings::edit(VALID, changes.clone()).map_err(anyhow::Error::msg)?;
+        let edited = VALID.replace("early_commit_ms = 100", "early_commit_ms = 700");
         let error = Config::parse(&edited).expect_err("early_commit_ms after endpoint_ms");
-        let refused = control.save(changes);
+        let refused = control.save(change("asr.early_commit_ms", json!(700)));
         assert_eq!(refused, Err(Refusal::Invalid(format!("{error:#}"))));
         assert_eq!(fs::read_to_string(&control.config)?, VALID);
         Ok(())
@@ -5133,7 +5165,7 @@ mod tests {
     async fn ac_12_9f_1_save_keeps_the_backup_and_restarts() -> anyhow::Result<()> {
         let (folder, broker) = (tempfile::tempdir()?, fakes::mqtt_broker()?);
         let config = mqtt_config(folder.path(), broker)?;
-        let (old, web) = (read(&config)?, Config::load(&config)?.web.listen);
+        let web = Config::load(&config)?.web.listen;
         let mut client = MqttSubscriber::new(broker, "early", "jarvis/status")?;
         let saved = async {
             client.next().await?;
@@ -5144,8 +5176,9 @@ mod tests {
             result = saved => anyhow::bail!("run did not restart: {result:?}"),
         };
         assert_eq!(ended, Ended::Restart);
-        assert_eq!(read(&adapters::settings::beside(&config, ".bak"))?, old);
-        assert!(read(&config)?.contains("timeout_s = 20"), "the new text");
+        assert_eq!(read(&user_beside(&config, ".bak"))?, "");
+        let user = read(&adapters::settings::user_file(&config))?;
+        assert!(user.contains("timeout_s = 20"), "the new text");
         assert_eq!(client.next().await?.payload["state"], "restarting");
         Ok(())
     }
@@ -5174,10 +5207,7 @@ mod tests {
         let mut saved = saves_at_once(&control);
         saved.sort_by_key(Result::is_err);
         assert_eq!(saved, [Ok(()), Err(Refusal::Busy)]);
-        assert_eq!(
-            read(&adapters::settings::beside(&control.config, ".bak"))?,
-            VALID
-        );
+        assert_eq!(read(&user_beside(&control.config, ".bak"))?, "");
         let other = tempfile::tempdir()?;
         let control = controller(other.path())?;
         let refused = control.save(change("asr.early_commit_ms", json!(700)));
@@ -5201,10 +5231,9 @@ mod tests {
         assert!(begin_marks()?, "begin marks the trial start");
         let folder = tempfile::tempdir()?;
         let (config, _, web) = listening_config(folder.path())?;
-        fs::write(adapters::settings::beside(&config, ".bak"), VALID)?;
+        fs::write(user_beside(&config, ".bak"), "")?;
         status_of(&config, web, |_: &str| Some("token".to_owned())).await?;
-        let left =
-            [".bak", ".trying"].map(|suffix| adapters::settings::beside(&config, suffix).exists());
+        let left = [".bak", ".trying"].map(|suffix| user_beside(&config, suffix).exists());
         assert_eq!(left, [false, false], "the backup and the marker are gone");
         Ok(())
     }
@@ -5214,14 +5243,15 @@ mod tests {
     fn ac_12_9i_2_error_of_the_trial_start_is_kept_and_restarts() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
         let config = config_in(folder.path(), VALID)?;
-        let trying = adapters::settings::beside(&config, ".trying");
+        let trying = user_beside(&config, ".trying");
         fs::write(&trying, "")?;
         let code = exit_code(trial(&config, Err(anyhow::anyhow!("no model"))));
         assert_eq!(
             (code, read(&trying)?),
             (ExitCode::from(75), "no model".to_owned())
         );
-        assert_eq!(adapters::settings::panic_code(&config), 75);
+        let user = adapters::settings::user_file(&config);
+        assert_eq!(adapters::settings::panic_code(&user), 75);
         Ok(())
     }
 
@@ -5244,9 +5274,9 @@ mod tests {
     fn ac_12_9i_4_failed_rollback_does_not_restart() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
         let config = config_in(folder.path(), VALID)?;
-        fs::write(adapters::settings::beside(&config, ".trying"), "no model")?;
+        fs::write(user_beside(&config, ".trying"), "no model")?;
         // A folder in place of the reason makes the rollback fail.
-        fs::create_dir(adapters::settings::beside(&config, ".rollback"))?;
+        fs::create_dir(user_beside(&config, ".rollback"))?;
         let code = exit_code(trial(&config, begin(&config).map(|_| Ended::Stop)));
         assert_eq!(code, ExitCode::FAILURE);
         Ok(())
@@ -5269,8 +5299,9 @@ mod tests {
             codes.push(exit_code(trial(config, run(config, startup).await)));
         }
         assert_eq!(codes, [75, 75, 1].map(ExitCode::from));
-        assert_eq!(read(config)?, VALID);
-        assert_eq!(adapters::settings::panic_code(config), 101);
+        let user = adapters::settings::user_file(config);
+        assert_eq!(read(&user)?, "", "the text before the save");
+        assert_eq!(adapters::settings::panic_code(&user), 101);
         Ok(())
     }
 
@@ -5279,7 +5310,7 @@ mod tests {
     async fn ac_12_9i_5_rollback_message_stays_until_the_next_save() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
         let (config, _, web) = listening_config(folder.path())?;
-        let rollback = adapters::settings::beside(&config, ".rollback");
+        let rollback = user_beside(&config, ".rollback");
         fs::write(&rollback, "bind failed")?;
         let status = status_of(&config, web, |_: &str| Some("token".to_owned())).await?;
         assert_eq!(status["message"], "settings rolled back: bind failed");
@@ -5295,20 +5326,97 @@ mod tests {
     async fn ac_12_9i_6_bind_error_of_the_trial_start_rolls_back() -> anyhow::Result<()> {
         let folder = tempfile::tempdir()?;
         let (config, _, web) = listening_config(folder.path())?;
-        let backup = adapters::settings::beside(&config, ".bak");
+        let backup = user_beside(&config, ".bak");
         fs::write(&backup, "old")?;
         let _taken = std::net::TcpListener::bind(web)?;
         let error = run_until_save(&config).await.err().context("run started")?;
         let error = format!("{error:#}");
         let code = exit_code(trial(&config, Err(anyhow::anyhow!(error.clone()))));
         assert_eq!(code, ExitCode::from(75));
-        assert_eq!(
-            read(&adapters::settings::beside(&config, ".trying"))?,
-            error
-        );
+        assert_eq!(read(&user_beside(&config, ".trying"))?, error);
         assert!(error.contains("in use") && backup.exists(), "{error}");
-        adapters::settings::begin(&config)?;
-        assert_eq!(read(&config)?, "old");
+        adapters::settings::begin(&user_beside(&config, ""))?;
+        assert_eq!(read(&user_beside(&config, ""))?, "old");
+        Ok(())
+    }
+
+    /// The value of the field `name` in the form of `control`.
+    fn shown(control: &Controller, name: &str) -> anyhow::Result<Value> {
+        let settings = control.settings()?;
+        let setting = settings.into_iter().find(|setting| setting.name == name);
+        Ok(setting.context("no such field")?.value)
+    }
+
+    /// AC-27.2b-1.
+    #[test]
+    fn ac_27_2b_1_save_writes_only_the_user_file() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let control = controller(folder.path())?;
+        assert_eq!(control.save(change("tts.voice", json!(3))), Ok(()));
+        let user = read(&folder.path().join("settings.toml"))?;
+        assert_eq!(user, "[tts]\nvoice = 3\n");
+        assert_eq!(read(&control.config)?, VALID);
+        Ok(())
+    }
+
+    /// AC-27.2b-2.
+    #[test]
+    fn ac_27_2b_2_form_shows_the_saved_value_and_the_defaults() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let control = controller(folder.path())?;
+        fs::write(folder.path().join("settings.toml"), "[tts]\nvoice = 3\n")?;
+        assert_eq!(shown(&control, "tts.voice")?, json!(3));
+        assert_eq!(shown(&control, "tts.num_steps")?, json!(4));
+        Ok(())
+    }
+
+    /// AC-27.2b-3.
+    #[test]
+    fn ac_27_2b_3_address_save_adds_the_table_and_keeps_a_comment() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let control = controller(folder.path())?;
+        let user = folder.path().join("settings.toml");
+        fs::write(&user, "# my voice\n[tts]\nvoice = 3\n")?;
+        let saved = control.save(change("address.person.alex", json!("Captain")));
+        assert_eq!(saved, Ok(()));
+        let expected = "# my voice\n[tts]\nvoice = 3\n\n[address]\n\"person.alex\" = \"Captain\"\n";
+        assert_eq!(read(&user)?, expected);
+        Ok(())
+    }
+
+    /// AC-27.2b-4.
+    #[test]
+    fn ac_27_2b_4_failed_trial_start_puts_the_old_user_file_back() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let control = controller(folder.path())?;
+        let user = folder.path().join("settings.toml");
+        fs::write(&user, "[tts]\nvoice = 3\n")?;
+        assert_eq!(control.save(change("tts.voice", json!(2))), Ok(()));
+        assert_eq!(read(&user)?, "[tts]\nvoice = 2\n");
+        begin(&control.config)?;
+        let ended = trial(&control.config, Err(anyhow::anyhow!("no voice")));
+        assert!(matches!(ended, Ok(Ended::Restart)), "{ended:?}");
+        begin(&control.config)?;
+        assert_eq!(read(&user)?, "[tts]\nvoice = 3\n");
+        let status = Controller::new(control.config.clone(), Shared::default()).status();
+        let message = Some("settings rolled back: no voice".to_owned());
+        assert_eq!(status.message, message);
+        assert_eq!(read(&control.config)?, VALID);
+        Ok(())
+    }
+
+    /// AC-27.2b-5.
+    #[test]
+    fn ac_27_2b_5_form_shows_a_new_default_and_keeps_the_saved_value() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let control = controller(folder.path())?;
+        assert_eq!(control.save(change("tts.voice", json!(3))), Ok(()));
+        fs::write(
+            &control.config,
+            VALID.replace("num_steps = 4", "num_steps = 5"),
+        )?;
+        assert_eq!(shown(&control, "tts.num_steps")?, json!(5));
+        assert_eq!(shown(&control, "tts.voice")?, json!(3));
         Ok(())
     }
 
