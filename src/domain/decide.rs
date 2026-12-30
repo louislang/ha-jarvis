@@ -1886,7 +1886,7 @@ mod tests {
 
     /// The catalog of `intents.toml`.
     fn catalog() -> Catalog {
-        toml::from_str(include_str!("../../intents.toml")).expect("intents.toml is a catalog")
+        crate::testing::fakes::catalog()
     }
 
     /// One response for each intent of `catalog` and each required pool. The `lights_on` reply

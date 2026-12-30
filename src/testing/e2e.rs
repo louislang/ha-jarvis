@@ -273,7 +273,7 @@ async fn start_app(
     home: Arc<dyn Home>,
     reasoner: Arc<dyn Reasoner>,
 ) -> anyhow::Result<Started> {
-    let catalog = crate::load_catalog(&config.intents)?;
+    let catalog = crate::load_catalog(&config.intents, &config.tv)?;
     let pools = crate::load_pools(&config.responses, &catalog)?;
     let plugins = crate::registry(config, vec![Arc::new(FakePlugin::new("get_weather"))]);
     let catalog = Arc::new(catalog);
@@ -373,8 +373,8 @@ async fn stream_audio(
 }
 
 /// The configuration of `device` (`01-architecture.md` section 9) with the data files in
-/// `folder` and `input_gain`: `jarvis.toml` on CUDA, the configuration of a CPU machine on the
-/// CPU.
+/// `folder`, `input_gain` and the TV of the reference house: `jarvis.toml` on CUDA, the
+/// configuration of a CPU machine on the CPU.
 ///
 /// # Errors
 ///
@@ -388,6 +388,7 @@ fn config(device: Device, folder: &Path, input_gain: u16) -> anyhow::Result<Conf
     config.train.generated = folder.join("generated.json");
     config.learn.file = folder.join("learned.toml");
     config.asr.input_gain = input_gain;
+    "media_player.living_room".clone_into(&mut config.tv);
     if device == Device::Cuda {
         return Ok(config);
     }
@@ -567,7 +568,7 @@ mod tests {
     /// an empty form of address.
     fn responses(pool: &str, area: &str) -> anyhow::Result<Vec<String>> {
         let config = Config::parse(include_str!("../../jarvis.toml"))?;
-        let catalog = crate::load_catalog(&config.intents)?;
+        let catalog = crate::load_catalog(&config.intents, &config.tv)?;
         let pools = crate::load_pools(&config.responses, &catalog)?;
         let pool = pools.get(pool).with_context(|| format!("no {pool} pool"))?;
         // The app has no `[address]`, so a response with `address` never replies.
@@ -1760,7 +1761,7 @@ mod tests {
         (current, queues, cache, reasoner, speech, clock): Parts,
         recorder: Recorder,
     ) -> anyhow::Result<(Conversation, Arc<ArcSwap<Pools>>)> {
-        let catalog = crate::load_catalog(&config.intents)?;
+        let catalog = crate::load_catalog(&config.intents, &config.tv)?;
         let pools = crate::load_pools(&config.responses, &catalog)?;
         let pools = Arc::new(ArcSwap::from_pointee(pools));
         let catalog = Arc::new(ArcSwap::from_pointee(catalog));

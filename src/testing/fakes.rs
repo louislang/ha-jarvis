@@ -239,7 +239,7 @@ pub(crate) async fn mute_kitchen(
     use anyhow::Context as _;
     use rand::SeedableRng;
 
-    let catalog = crate::load_catalog(Path::new("intents.toml"))?;
+    let catalog = catalog();
     let pools = crate::load_pools(Path::new("responses.toml"), &catalog)?;
     let request = MuteRequest {
         intent: "mute".to_owned(),
@@ -610,6 +610,17 @@ impl PluginRequests for FakePluginRequests {
             .unwrap_or(Err("no scripted result"))
             .map_err(anyhow::Error::msg)
     }
+}
+
+/// The catalog of `intents.toml` with the TV of the reference house, `media_player.living_room`.
+///
+/// # Panics
+///
+/// `intents.toml` is not valid.
+#[must_use]
+pub fn catalog() -> Catalog {
+    let tv = "media_player.living_room";
+    crate::load_catalog(Path::new("intents.toml"), tv).expect("intents.toml is valid")
 }
 
 /// A training run on `intents.toml` and the reference house with fakes, with the held-out share

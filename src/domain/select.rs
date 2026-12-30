@@ -1116,14 +1116,12 @@ proof fn lemma_first(entities: Seq<Entity>, id: Seq<char>, index: int)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::catalog::Catalog;
     use crate::domain::state::Snapshot;
     use crate::testing::fakes::house;
 
     /// The intent `name` of `intents.toml`.
     fn intent(name: &str) -> Intent {
-        let catalog: Catalog =
-            toml::from_str(include_str!("../../intents.toml")).expect("intents.toml is a catalog");
+        let catalog = crate::testing::fakes::catalog();
         let intent = catalog.intent(name).cloned();
         intent.unwrap_or_else(|| panic!("intents.toml has no intent {name}"))
     }
@@ -1323,7 +1321,7 @@ mod tests {
     /// second, or an empty text.
     fn resumed_in(area: &str, snapshot: Snapshot, paused: &[(&str, i64)]) -> String {
         let snapshot = changed(snapshot, "paused", paused);
-        let catalog = toml::from_str(include_str!("../../intents.toml")).expect("a catalog");
+        let catalog = crate::testing::fakes::catalog();
         let (area, cache) = (AreaId(area.to_owned()), StateCache::load(snapshot));
         resumed(&catalog, &area, &cache).unwrap_or_default()
     }

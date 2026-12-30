@@ -682,7 +682,7 @@ mod tests {
 
     /// The pools of `responses.toml`.
     fn pools() -> Pools {
-        let catalog = crate::load_catalog(Path::new("intents.toml")).expect("a catalog");
+        let catalog = crate::testing::fakes::catalog();
         crate::load_pools(Path::new("responses.toml"), &catalog).expect("pools")
     }
 

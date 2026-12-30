@@ -2384,3 +2384,41 @@ fn ac_12_9g_6_down_page_is_static() {
         .collect();
     assert!(absolute.is_empty(), "no absolute URL: {absolute:?}");
 }
+
+/// The texts of the data of the house of the developer.
+const HOUSE_DATA: [&str; 6] = [
+    "plex.local",
+    "192.168.",
+    "media_player.living_room",
+    "person.louis",
+    "carson_",
+    "Lady Lang",
+];
+
+/// Each text of [`HOUSE_DATA`] that `text` has.
+fn house_data(text: &str) -> Vec<&'static str> {
+    HOUSE_DATA
+        .into_iter()
+        .filter(|data| text.contains(data))
+        .collect()
+}
+
+/// The shipped defaults, the catalog, the pools and the add-on hold no data of the house of the developer.
+#[test]
+fn ac_27_3_1_shipped_files_hold_no_house_data() {
+    let mut files = ["jarvis.toml", "intents.toml", "responses.toml"]
+        .map(PathBuf::from)
+        .to_vec();
+    let addon = fs::read_dir(root().join("addon")).expect("addon is a folder");
+    files.extend(addon.map(|entry| entry.expect("an entry").path()));
+    for file in &files {
+        let text = fs::read_to_string(root().join(file)).expect("the file is text");
+        let found = house_data(&text);
+        assert!(found.is_empty(), "{} has {found:?}", file.display());
+    }
+    let copy = format!(
+        "{}\n[plugins.plex]\nurl = \"http://plex.local:32400\"\n",
+        read("jarvis.toml")
+    );
+    assert_eq!(house_data(&copy), ["plex.local"]);
+}

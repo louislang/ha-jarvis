@@ -3,6 +3,7 @@ device = "cuda"
 intents = "intents.toml"
 responses = "responses.toml"
 pools = "pools.json"
+tv = "" # entity ID of the TV media player. Empty: no TV.
 
 [ha]
 url = "ws://homeassistant.local:8123/api/websocket"
@@ -54,10 +55,6 @@ timeout_ms = 5000
 [plugins.weather]
 url = "https://api.open-meteo.com/v1/forecast"
 
-# Optional. Without this section, Jarvis has no Plex plugin.
-[plugins.plex]
-url = "http://plex.local:32400"
-
 [backfill]
 min_fresh = 3
 batch = 5
@@ -105,8 +102,6 @@ file = "learned.toml"
 check_interval_s = 3600
 prefetch_lead_min = 5 # minutes before the usual hour
 prefetch_services = ["calendar.get_events"] # read-only services that a prefetch can call
-# Optional. Without it, Jarvis writes no plugin requests.
-plugin_requests = "plugin-requests"
 
 [log]
 database = "jarvis.db"
@@ -116,10 +111,6 @@ correlate_s = 10
 
 [web]
 listen = "0.0.0.0:10701"
-
-# Optional. Without this section, Jarvis publishes no status entity.
-[mqtt]
-url = "mqtt://homeassistant.local:1883"
 
 [speaker]
 model = "models/wespeaker_en_voxceleb_CAM++.onnx"
@@ -134,4 +125,4 @@ min_profile = 5
 
 # Optional. The form of address of each person, for `{{ address }}` in responses.
 # [address]
-# "person.ali" = "Lady Lang"
+# "person.alex" = "Captain"

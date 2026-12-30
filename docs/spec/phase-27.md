@@ -123,7 +123,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 **Goal:** Remove the data of the house of the developer from the shipped files (the table of the phase preface). A new house then starts from defaults that fit it.
 
 - **Implements:** G28. **Depends on:** 27.2b.
-- **Files:** modify `jarvis.toml`, `intents.toml`, `addon/config.yaml`, `src/lib.rs`, `src/adapters/settings.rs`, `xtask/src/gates.rs`, `README.md` (the TV setting, `CLAUDE.md` workflow item 15).
+- **Files:** modify `jarvis.toml`, `intents.toml`, `addon/config.yaml`, `src/lib.rs`, `src/adapters/settings.rs`, `xtask/src/gates.rs`, `README.md` (the TV setting, `CLAUDE.md` workflow item 15). The tests that read `intents.toml` get the catalog with a TV from `src/testing/fakes.rs`: `src/testing/e2e.rs`, `src/app/conversation.rs`, `src/app/mute.rs`, `src/app/timers.rs`, `src/domain/decide.rs`, `src/domain/select.rs`, `src/domain/catalog.rs`, `src/domain/responses.rs`, `src/domain/mute.rs`.
 
 **Model.**
 

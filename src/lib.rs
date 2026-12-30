@@ -222,6 +222,9 @@ pub struct Config {
     pub responses: PathBuf,
     /// The saved pools file: use counts and generated responses.
     pub pools: PathBuf,
+    /// The entity ID of the TV media player, for each `entity = "{{ tv }}"` of the catalog.
+    /// Empty: no TV.
+    pub tv: String,
     /// Home Assistant connection.
     pub ha: HaConfig,
     /// System One model.
@@ -1578,7 +1581,7 @@ fn write_clip(out: &Path, row: &StoredClip) -> anyhow::Result<String> {
 /// A file cannot be read or parsed, or the catalog is not valid.
 fn seed_examples(config: &Path, house: Option<&Path>) -> anyhow::Result<TrainingSet> {
     let config = Config::load(config)?;
-    let catalog = load_catalog(&config.intents)?;
+    let catalog = load_catalog(&config.intents, &config.tv)?;
     let areas = match house {
         Some(path) => area_names(path)?,
         None => Vec::new(),
@@ -1595,13 +1598,19 @@ fn seed_examples(config: &Path, house: Option<&Path>) -> anyhow::Result<Training
     Ok(set)
 }
 
-/// Reads and validates the intent catalog file at `path`.
+/// Reads the intent catalog file at `path`, puts `tv` in each `entity` that is `{{ tv }}`, and
+/// validates the catalog.
 ///
 /// # Errors
 ///
 /// The file cannot be read or parsed, or `validate_catalog` fails.
-fn load_catalog(path: &Path) -> anyhow::Result<Catalog> {
-    let catalog: Catalog = toml::from_str(&read(path)?)?;
+fn load_catalog(path: &Path, tv: &str) -> anyhow::Result<Catalog> {
+    let mut catalog: Catalog = toml::from_str(&read(path)?)?;
+    let tvs = catalog.intents.iter_mut();
+    let tvs = tvs.filter(|intent| intent.entity.as_deref() == Some("{{ tv }}"));
+    for intent in tvs {
+        intent.entity = Some(tv.to_owned());
+    }
     domain::catalog::validate_catalog(&catalog)
         .map_err(|error| anyhow::anyhow!("{} is not valid: {error:?}", path.display()))?;
     Ok(catalog)
@@ -1771,7 +1780,7 @@ where
 {
     let config = begin(file)?;
     let secrets = Secrets::resolve(&config, startup.lookup)?;
-    let catalog = load_catalog(&config.intents)?;
+    let catalog = load_catalog(&config.intents, &config.tv)?;
     let pools = load_pools(&config.responses, &catalog)?;
     let home = start_home(&config.ha, &secrets.ha_token, startup.connector)?;
     let mut shutdown = pin::pin!(startup.shutdown);
@@ -2987,9 +2996,7 @@ mod tests {
             weather: WeatherConfig {
                 url: "https://api.open-meteo.com/v1/forecast".to_owned(),
             },
-            plex: Some(PlexConfig {
-                url: "http://plex.local:32400".to_owned(),
-            }),
+            plex: None,
         }
     }
 
@@ -3066,14 +3073,7 @@ mod tests {
             check_interval_s: 3600,
             prefetch_lead_min: 5,
             prefetch_services: vec!["calendar.get_events".to_owned()],
-            plugin_requests: Some(PathBuf::from("plugin-requests")),
-        }
-    }
-
-    /// The `[mqtt]` section of `VALID`.
-    fn expected_mqtt() -> MqttConfig {
-        MqttConfig {
-            url: "mqtt://homeassistant.local:1883".to_owned(),
+            plugin_requests: None,
         }
     }
 
@@ -3101,6 +3101,7 @@ mod tests {
             intents: PathBuf::from("intents.toml"),
             responses: PathBuf::from("responses.toml"),
             pools: PathBuf::from("pools.json"),
+            tv: String::new(),
             ha: HaConfig {
                 url: "ws://homeassistant.local:8123/api/websocket".to_owned(),
                 request_timeout_ms: 30000,
@@ -3135,7 +3136,7 @@ mod tests {
             learn: expected_learn(),
             log: expected_log(),
             web: expected_web(),
-            mqtt: Some(expected_mqtt()),
+            mqtt: None,
             speaker: expected_speaker(),
             address: BTreeMap::new(),
         };
@@ -3252,7 +3253,11 @@ mod tests {
         reused.responses = vec!["Not a joke.".to_owned()];
         let intents = vec![fakes::learned("tell_joke", LearnedStatus::Active), reused];
         FileStore::try_new(config.learn.file.clone())?.save(&Learned { intents })?;
-        let (_, pools) = learned(&config, &load_catalog(&config.intents)?, Pools::new())?;
+        let (_, pools) = learned(
+            &config,
+            &load_catalog(&config.intents, &config.tv)?,
+            Pools::new(),
+        )?;
         assert_eq!(pools["tell_joke"].responses[0].text, "Good night.");
         Ok(())
     }
@@ -3345,8 +3350,9 @@ mod tests {
             ("[mqtt]", "username_env = \"MQTT_USERNAME\""),
             ("[mqtt]", "password_env = \"MQTT_PASSWORD\""),
         ];
+        let text = format!("{}{MQTT}", with_plex());
         for (section, line) in removed {
-            let error = parse_error(&VALID.replace(section, &format!("{section}\n{line}")));
+            let error = parse_error(&text.replace(section, &format!("{section}\n{line}")));
             let (field, _) = line.split_once(' ').expect("the line has a key");
             assert!(
                 error.contains(&format!("unknown field `{field}`")),
@@ -3593,6 +3599,33 @@ mod tests {
         let error =
             load_with(VALID, Some("[asr]\ncolour = 1\n")).expect_err("`colour` is not a field");
         assert!(format!("{error:#}").contains("colour"), "error: {error:#}");
+    }
+
+    /// AC-27.3-2. The TV tests of phases 18 and 21 load the catalog with this `tv`.
+    #[test]
+    fn ac_27_3_2_each_tv_intent_targets_the_tv_setting() -> anyhow::Result<()> {
+        let tv = "media_player.living_room";
+        let catalog = load_catalog(Path::new("intents.toml"), tv)?;
+        let targets: Vec<&str> = catalog
+            .intents
+            .iter()
+            .filter(|intent| intent.entity.as_deref() == Some(tv))
+            .map(|intent| intent.name.as_str())
+            .collect();
+        let tvs = [
+            "tv_show",
+            "play_movie",
+            "continue_show",
+            "play_episode",
+            "tv_pause",
+            "tv_skip",
+            "tv_stop",
+            "tv_off",
+            "tv_resume",
+            "tv_rewind",
+        ];
+        assert_eq!(targets, tvs);
+        Ok(())
     }
 
     /// AC-27.2-6. Without a second pass, `transcribe` gives `None`, so the transcript is the
@@ -3910,8 +3943,13 @@ mod tests {
         SystemTwo { clock, ..two }
     }
 
-    /// The `[plugins.plex]` section of `jarvis.toml`.
+    /// A `[plugins.plex]` section.
     const PLEX_SECTION: &str = "[plugins.plex]\nurl = \"http://plex.local:32400\"\n";
+
+    /// `VALID` with [`PLEX_SECTION`].
+    fn with_plex() -> String {
+        format!("{VALID}{PLEX_SECTION}")
+    }
 
     /// The tool names of the registry of the configuration `text` with every variable set.
     fn tool_names(text: &str) -> anyhow::Result<Vec<String>> {
@@ -3935,9 +3973,9 @@ mod tests {
     #[test]
     fn ac_18_19g_7_play_tool_needs_the_plex_section() -> anyhow::Result<()> {
         let plex = ["get_new_shows", "play_on_tv"].map(str::to_owned);
-        let names = answer_names(VALID)?;
+        let names = answer_names(&with_plex())?;
         assert!(plex.iter().all(|name| names.contains(name)), "{names:?}");
-        let names = answer_names(&VALID.replace(PLEX_SECTION, ""))?;
+        let names = answer_names(VALID)?;
         assert!(!plex.iter().any(|name| names.contains(name)), "{names:?}");
         Ok(())
     }
@@ -3953,15 +3991,11 @@ mod tests {
     /// AC-14.12-5.
     #[test]
     fn ac_14_12_5_no_folder_makes_no_plugin_requests() -> anyhow::Result<()> {
-        let line = "plugin_requests = \"plugin-requests\"\n";
+        let line = "[learn]\nplugin_requests = \"plugin-requests\"";
+        let config = Config::parse(&VALID.replace("[learn]", line))?;
+        assert!(plugin_requests(&config.learn).is_some());
         assert!(
-            VALID.contains(line),
-            "jarvis.toml has no learn.plugin_requests"
-        );
-        assert!(plugin_requests(&Config::parse(VALID)?.learn).is_some());
-        let config = Config::parse(&VALID.replace(line, ""))?;
-        assert!(
-            plugin_requests(&config.learn).is_none(),
+            plugin_requests(&Config::parse(VALID)?.learn).is_none(),
             "plugin requests without a folder"
         );
         Ok(())
@@ -3971,15 +4005,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn ac_18_11_7_plex_needs_its_section_and_token() -> anyhow::Result<()> {
         let plex = "get_new_shows".to_owned();
-        assert!(tool_names(VALID)?.contains(&plex), "no Plex plugin");
-        assert!(
-            VALID.contains(PLEX_SECTION),
-            "jarvis.toml has no [plugins.plex]"
-        );
-        let names = tool_names(&VALID.replace(PLEX_SECTION, ""))?;
+        assert!(tool_names(&with_plex())?.contains(&plex), "no Plex plugin");
+        let names = tool_names(VALID)?;
         assert!(!names.contains(&plex), "{names:?}");
         let lookup = |name: &str| (name != "PLEX_TOKEN").then(|| "token".to_owned());
-        let error = run_error_with(VALID, lookup).await?;
+        let error = run_error_with(&with_plex(), lookup).await?;
         assert!(error.contains("PLEX_TOKEN"), "{error}");
         Ok(())
     }
@@ -4047,7 +4077,7 @@ mod tests {
         stt: Arc<dyn SpeechToText>,
     ) -> anyhow::Result<App> {
         let config = Config::parse(VALID)?;
-        let catalog = load_catalog(&config.intents)?;
+        let catalog = load_catalog(&config.intents, &config.tv)?;
         let speech = Arc::new(Speech::new(Arc::new(FakeTts::default())));
         let (reasoner, queues) = (Arc::new(FakeReasoner::default()), queues(&config));
         let voice = Arc::new(FakeVoiceEmbedder);
@@ -4130,7 +4160,7 @@ mod tests {
     async fn speech_server() -> anyhow::Result<SocketAddr> {
         let config = Config::parse(VALID)?;
         let speech = Speech::new(Arc::new(voice(config.device)?));
-        let catalog = load_catalog(&config.intents)?;
+        let catalog = load_catalog(&config.intents, &config.tv)?;
         let areas = ["Kitchen".to_owned()];
         speech.prerender(&pools(&catalog), &areas).await?;
         let (classifier, stt) = (FakeClassifier::default(), FakeStt::default());
@@ -4529,7 +4559,7 @@ mod tests {
         }
     }
 
-    /// The `[mqtt]` section of `jarvis.toml`.
+    /// An `[mqtt]` section.
     const MQTT: &str = "[mqtt]\nurl = \"mqtt://homeassistant.local:1883\"\n";
 
     /// A CPU configuration in `folder` with the Wyoming and web server addresses on free local
@@ -4537,8 +4567,7 @@ mod tests {
     /// and has no `[mqtt]`.
     fn listening_config(folder: &Path) -> anyhow::Result<(PathBuf, SocketAddr, SocketAddr)> {
         let (address, web) = (free_address(), free_address());
-        let text = with_stores_in(folder).replace(MQTT, "");
-        let text = text.replace("\"cuda\"", "\"cpu\"");
+        let text = with_stores_in(folder).replace("\"cuda\"", "\"cpu\"");
         let text = text.replace(".fp16.", ".int8.");
         let text = text.replace("second_pass_dir =", "# second_pass_dir =");
         let text = text.replace("0.0.0.0:10700", &address.to_string());
@@ -4708,7 +4737,7 @@ mod tests {
     ) -> anyhow::Result<(Config, Secrets, Started)> {
         let config = Config::load(file)?;
         let secrets = Secrets::resolve(&config, |_: &str| Some("token".to_owned()))?;
-        let catalog = load_catalog(&config.intents)?;
+        let catalog = load_catalog(&config.intents, &config.tv)?;
         let pools = load_pools(&config.responses, &catalog)?;
         let home = Arc::new(FakeHome::default());
         let (app, (pools_task, habits, (tasks, review, _, shared)), prerender, models) =
@@ -4839,7 +4868,6 @@ mod tests {
     /// AC-12.9h-2. Without `[mqtt]`, `run` has no broker address and needs no MQTT secret.
     #[tokio::test(start_paused = true)]
     async fn ac_12_9h_2_without_mqtt_run_starts() -> anyhow::Result<()> {
-        assert!(VALID.contains(MQTT), "jarvis.toml has no [mqtt]");
         let lookup = |name: &str| (!name.starts_with("MQTT_")).then(|| "token".to_owned());
         let status = status_after_start(lookup).await?;
         assert_eq!(status["state"], "online");
@@ -5417,6 +5445,23 @@ mod tests {
         )?;
         assert_eq!(shown(&control, "tts.num_steps")?, json!(5));
         assert_eq!(shown(&control, "tts.voice")?, json!(3));
+        Ok(())
+    }
+
+    /// AC-27.3-4.
+    #[test]
+    fn ac_27_3_4_form_lists_tv_and_saves_it_in_the_user_file() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let control = controller(folder.path())?;
+        let settings = control.settings()?;
+        let tv = settings.iter().find(|setting| setting.name == "tv");
+        let tv = tv.context("no field tv")?;
+        assert_eq!((tv.group, &tv.value), ("TV", &json!("")));
+        let entity = "media_player.living_room";
+        assert_eq!(control.save(change("tv", json!(entity))), Ok(()));
+        let user = read(&folder.path().join("settings.toml"))?;
+        assert_eq!(user, format!("tv = \"{entity}\"\n"));
+        assert_eq!(shown(&control, "tv")?, json!(entity));
         Ok(())
     }
 
