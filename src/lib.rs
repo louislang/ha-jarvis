@@ -1405,6 +1405,7 @@ fn lookup_secret(lookup: impl Fn(&str) -> Option<String>, name: &str) -> anyhow:
 
 /// The command line of `jarvis`.
 #[derive(Debug, Parser)]
+#[command(version)]
 enum Command {
     /// Writes the training set of the seed examples, without the held-out examples.
     Dataset {
@@ -4346,6 +4347,17 @@ mod tests {
         let text = error.render().to_string();
         assert!(text.contains("Usage: jarvis <COMMAND>"), "no usage: {text}");
         assert_eq!(start([OsString::from("jarvis")]), ExitCode::SUCCESS);
+    }
+
+    /// AC-27.1-1.
+    #[test]
+    fn ac_27_1_1_version_prints_the_cargo_version_and_succeeds() {
+        let line = ["jarvis", "--version"];
+        let error = Command::try_parse_from(line).expect_err("--version ends the parse");
+        let text = error.render().to_string();
+        let version = format!("jarvis {}\n", env!("CARGO_PKG_VERSION"));
+        assert_eq!(text, version, "the version line");
+        assert_eq!(start(line.map(OsString::from)), ExitCode::SUCCESS);
     }
 
     /// AC-5.4-7.

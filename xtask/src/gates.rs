@@ -1314,6 +1314,81 @@ fn ac_0_14_2_release_verifies_archives() {
     );
 }
 
+/// The `run` script of the step `id` of the job `job` of `release.yml`.
+fn release_step(job: &str, id: &str) -> String {
+    let release = yaml(".github/workflows/release.yml");
+    let steps = release["jobs"][job]["steps"]
+        .as_sequence()
+        .expect("the job exists");
+    let step = steps
+        .iter()
+        .find(|step| step["id"].as_str() == Some(id))
+        .expect("the job has the step");
+    step["run"]
+        .as_str()
+        .expect("the step runs a script")
+        .to_owned()
+}
+
+/// The build checks the version before `cargo build`. The check passes only when the tag names both versions.
+#[test]
+fn ac_27_1_3_version_check_before_build() {
+    let release = yaml(".github/workflows/release.yml");
+    let build = runs(&release, "build");
+    let check = release_step("build", "version");
+    let position = |prefix: &str| build.iter().position(|run| run.starts_with(prefix));
+    assert!(
+        position(&check) < position("cargo build"),
+        "the version check runs before the build: {build:?}"
+    );
+    assert!(version_check_passes(&check, "1.0.0"), "Cargo.toml 1.0.0");
+    assert!(!version_check_passes(&check, "0.1.0"), "Cargo.toml 0.1.0");
+}
+
+/// True when the version check `check` passes for the tag `v1.0.0`, the add-on version 1.0.0 and the `Cargo.toml`
+/// version `cargo`.
+fn version_check_passes(check: &str, cargo: &str) -> bool {
+    let folder = TempDir::new().expect("a temporary folder");
+    fs::create_dir(folder.path().join("addon")).expect("addon is made");
+    fs::write(folder.path().join("addon/config.yaml"), "version: 1.0.0\n").expect("a manifest");
+    let manifest = format!("[package]\nversion = \"{cargo}\"\n");
+    fs::write(folder.path().join("Cargo.toml"), manifest).expect("a manifest");
+    let output = bash(folder.path(), &format!("GITHUB_REF_NAME=v1.0.0\n{check}"));
+    output.status.success()
+}
+
+/// `gh release create` gets the notes with `--notes-file`.
+#[test]
+fn ac_27_1_3_release_gets_notes_file() {
+    let release = yaml(".github/workflows/release.yml");
+    assert!(
+        runs(&release, "release").iter().any(
+            |run| run.starts_with("gh release create") && run.contains("--notes-file notes.md")
+        ),
+        "the release job gives the notes file to gh release create"
+    );
+}
+
+/// The notes step gives one line for each squash commit after the previous tag, without spec and release PRs.
+#[test]
+fn ac_27_1_3_notes_step_lists_squash_commits() {
+    let repository = TempDir::new().expect("a temporary folder");
+    let path = repository.path();
+    assert_passes(&git(path, &["init", "--quiet"]));
+    let commits = ["Base", "Spec: A", "27.1 B\n\nC.", "Release: 1.0.0"];
+    for (index, message) in commits.iter().enumerate() {
+        fs::write(path.join("file"), index.to_string()).expect("the file is written");
+        commit_all(path, message);
+        if index == 0 {
+            assert_passes(&git(path, &["tag", "v0.1.0"]));
+        }
+    }
+    assert_passes(&git(path, &["tag", "v1.0.0"]));
+    assert_passes(&bash(path, &release_step("release", "notes")));
+    let notes = fs::read_to_string(path.join("notes.md")).expect("the step writes the notes");
+    assert_eq!(notes, "- **27.1 B**: C.\n");
+}
+
 /// `merge` runs `xtask merge` with the PR number.
 #[test]
 fn ac_0_16_4_merge_recipe_runs_xtask_merge() {
