@@ -489,11 +489,8 @@ impl Config {
 /// The file exists and cannot be read.
 fn user_text(path: &Path) -> anyhow::Result<String> {
     let user = adapters::settings::user_file(path);
-    if user.exists() {
-        read(&user)
-    } else {
-        Ok(String::new())
-    }
+    let text = user.exists().then(|| read(&user));
+    Ok(text.transpose()?.unwrap_or_default())
 }
 
 /// The defaults at `path` with `settings`, the text of `settings.toml`, merged over them.
@@ -939,9 +936,7 @@ impl Controller {
         let text = user_text(&self.config).map_err(invalid)?;
         let before = merged(&self.config, &text).map_err(invalid)?;
         let new = adapters::settings::edit(&text, &before, changes).map_err(Refusal::Invalid)?;
-        merged(&self.config, &new)
-            .and_then(Config::from_merged)
-            .map_err(invalid)?;
+        Config::from_merged(merged(&self.config, &new).map_err(invalid)?).map_err(invalid)?;
         adapters::settings::clear_rollback(&user)
             .and_then(|()| write_atomic(&adapters::settings::beside(&user, ".bak"), &text))
             .and_then(|()| write_atomic(&user, &new))

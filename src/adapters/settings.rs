@@ -142,7 +142,7 @@ fn section<'document>(
 }
 
 /// Sets the form of address of `entity` in `[address]` of `document` to the JSON string `new`,
-/// and adds the table when `document` has none. An empty string removes the key.
+/// and adds the table when `document` has none. An empty string is no value and overrides a default.
 ///
 /// # Errors
 ///
@@ -156,10 +156,6 @@ fn address(document: &mut DocumentMut, name: &str, entity: &str, new: &Json) -> 
         .as_str()
         .ok_or_else(|| format!("{name} needs a value of type string"))?;
     let table = section(document, name, "address")?;
-    if text.is_empty() {
-        table.remove(entity);
-        return Ok(());
-    }
     match table.get_mut(entity).and_then(Item::as_value_mut) {
         Some(old) => {
             let decor = old.decor().clone();
@@ -456,8 +452,8 @@ mod tests {
         let text = "[asr] # speech\n\n[address]\n\"person.ali\" = \"Lady Lang\" # Ali\n";
         let set = edited(text, name, json!("Mrs Lang"));
         assert_eq!(set, Ok(text.replace("Lady Lang", "Mrs Lang")));
-        let removed = edited(text, name, json!(""));
-        assert_eq!(removed, Ok("[asr] # speech\n\n[address]\n".to_owned()));
+        let emptied = edited(text, name, json!(""));
+        assert_eq!(emptied, Ok(text.replace("Lady Lang", "")));
         let added = edited("[asr] # speech\n", name, json!("Mrs Lang"));
         let expected = "[asr] # speech\n\n[address]\n\"person.ali\" = \"Mrs Lang\"\n";
         assert_eq!(added.as_deref(), Ok(expected));

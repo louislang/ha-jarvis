@@ -624,14 +624,14 @@ This sub-phase is removed. The calendar intent was only an example, so no intent
 
 **Model.**
 
-- Settings `read` (sub-phase 12.9d) also gives one setting `address.<entity>` for each key of `[address]`, in the group `People`. `edit` accepts the name `address.<entity>` when the entity ID starts with `person.` and the value is a JSON string. It sets the key in `[address]`, and it adds the table when the file has no `[address]`. An empty string removes the key. Other text stays the same.
+- Settings `read` (sub-phase 12.9d) also gives one setting `address.<entity>` for each key of `[address]`, in the group `People`. `edit` accepts the name `address.<entity>` when the entity ID starts with `person.` and the value is a JSON string. It sets the key in `[address]`, and it adds the table when the file has no `[address]`. An empty string sets the empty value, so it also overrides a default of `jarvis.toml` (sub-phase 27.2b). Other text stays the same.
 - The settings section of the page lists each person of `GET api/people` (sub-phase 15.8c) with an "Address as" text field (`input.address`). The field shows the value of the setting `address.<entity>`, or is empty. Save sends the changed fields with the other settings (sub-phase 12.9e).
 - The request of `Reasoner::answer` gets the form of address of the speaker that the reply identified (P-15.9c-3). When it is not empty, the system prompt gets the line `Address the user as <address>.`.
 
 **Acceptance criteria.**
 
 - AC-15.9b-1: When `jarvis.toml` has `"person.ali" = "Lady Lang"` in `[address]`, `read` returns the setting `address.person.ali` with `Lady Lang` in the group `People`.
-- AC-15.9b-2: When `edit` sets `address.person.ali` to `Mrs Lang`, the result has the new value and the other text stays. When the value is empty, the key is removed. When the file has no `[address]`, `edit` adds the table with the key.
+- AC-15.9b-2: When `edit` sets `address.person.ali` to `Mrs Lang`, the result has the new value and the other text stays. When the value is empty, the key gets the empty value. When the file has no `[address]`, `edit` adds the table with the key.
 - AC-15.9b-3: When `edit` gets `address.light.kitchen`, it returns an error that names the field.
 - AC-15.9b-4: When `GET /` runs, the settings section has a `template#person` with an `input.address` element.
 - AC-15.9b-5: When the speaker has the form of address `Lady Lang`, the OpenAI request has the line `Address the user as Lady Lang.`. With no speaker or an empty form of address, the request has no such line.
