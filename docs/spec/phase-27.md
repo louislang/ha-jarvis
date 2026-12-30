@@ -167,7 +167,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 - AC-27.4-1: With the fake HA server, the right token gives `Ok`, and a wrong token gives `Refused`. A closed port gives `Unreachable`.
 - AC-27.4-2: With `wiremock`, the OpenAI check gives `Ok` for 200 and `Refused` for 401. A closed port gives `Unreachable`.
 - AC-27.4-3: With `wiremock`, the Plex check gives `Ok` for 200 and `Refused` for 401, and the request has the header `X-Plex-Token`.
-- AC-27.4-4: With `rumqttd` and one user, the MQTT check gives `Ok` for the right password and `Refused` for a wrong password. A closed port gives `Unreachable`.
+- AC-27.4-4: With `rumqttd` and one user, the MQTT check gives `Ok` for the right password. A fake broker that answers `CONNECT` with the `CONNACK` codes 4 and 5 gives `Refused`, because `rumqttd` closes the link after a wrong password and sends no `CONNACK`. A closed port gives `Unreachable`.
 
 **Proofs.**
 
