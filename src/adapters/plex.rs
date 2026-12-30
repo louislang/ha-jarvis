@@ -5,6 +5,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use async_trait::async_trait;
 use jiff::Timestamp;
+use reqwest::RequestBuilder;
 use reqwest::header;
 use serde_json::Map;
 use serde_json::Value;
@@ -12,6 +13,8 @@ use serde_json::json;
 
 use crate::PlexConfig;
 use crate::domain::state::HomeConfig;
+use crate::ports::CHECK_TIMEOUT;
+use crate::ports::CheckFailure;
 use crate::ports::Clock;
 use crate::ports::MediaLibrary;
 use crate::ports::Plugin;
@@ -71,11 +74,7 @@ impl Plex {
     ///
     /// The request fails, the status is not a success, or the body is not JSON.
     async fn get(&self, path: &str) -> anyhow::Result<Value> {
-        Ok(self
-            .client
-            .get(format!("{}/{path}", self.url))
-            .header("X-Plex-Token", &self.token)
-            .header(header::ACCEPT, "application/json")
+        Ok(request(&self.client, &self.url, &self.token, path)
             .send()
             .await?
             .error_for_status()?
@@ -157,6 +156,29 @@ impl Plex {
         let items = items(&all, "Metadata")?.iter();
         items.map(|item| title(item, kind, server)).collect()
     }
+}
+
+/// Checks `token` with `GET <url>/library/sections`.
+///
+/// # Errors
+///
+/// Plex refuses the token, or gives no answer within [`CHECK_TIMEOUT`].
+pub async fn check(url: &str, token: &str) -> Result<(), CheckFailure> {
+    let Ok(client) = reqwest::Client::builder().timeout(CHECK_TIMEOUT).build() else {
+        return Err(CheckFailure::Unreachable);
+    };
+    let reply = request(&client, url, token, "library/sections")
+        .send()
+        .await;
+    CheckFailure::http(reply.ok().map(|reply| reply.status().as_u16()))
+}
+
+/// The request `GET <url>/<path>` with `token` for a JSON reply on `client`.
+fn request(client: &reqwest::Client, url: &str, token: &str, path: &str) -> RequestBuilder {
+    client
+        .get(format!("{url}/{path}"))
+        .header("X-Plex-Token", token)
+        .header(header::ACCEPT, "application/json")
 }
 
 /// The title of the Plex item `item` with `kind` on the server `server`.
@@ -525,5 +547,15 @@ mod tests {
             shows(&recent, &on_deck, now)?
         );
         Ok(())
+    }
+
+    /// AC-27.4-3. The mock answers only a GET with the header `X-Plex-Token`.
+    #[tokio::test]
+    async fn ac_27_4_3_plex_check_gives_ok_and_refused_with_the_token() {
+        for (status, expected) in [(200, Ok(())), (401, Err(CheckFailure::Refused))] {
+            let sections = vec![("/library/sections".to_owned(), json!({}))];
+            let server = server(status, sections).await;
+            assert_eq!(check(&server.uri(), "secret").await, expected, "{status}");
+        }
     }
 }

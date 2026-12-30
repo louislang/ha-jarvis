@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use rumqttc::AsyncClient;
+use rumqttc::ConnectReturnCode;
+use rumqttc::ConnectionError;
 use rumqttc::Event;
 use rumqttc::EventLoop;
 use rumqttc::LastWill;
@@ -16,6 +18,8 @@ use serde_json::json;
 use tokio::sync::Notify;
 use tokio::sync::watch;
 
+use crate::ports::CHECK_TIMEOUT;
+use crate::ports::CheckFailure;
 use crate::ports::State;
 use crate::ports::Status;
 
@@ -38,8 +42,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 ///
 /// `url` is not valid.
 pub fn options(url: &str, username: &str, password: &str) -> anyhow::Result<MqttOptions> {
-    let mut options = MqttOptions::parse_url(format!("{url}?client_id=jarvis"))
-        .with_context(|| format!("mqtt.url {url} is not valid"))?;
+    let mut options = connection(url, "jarvis", username, password)?;
     let offline = Status {
         state: State::Offline,
         message: None,
@@ -50,11 +53,49 @@ pub fn options(url: &str, username: &str, password: &str) -> anyhow::Result<Mqtt
         QoS::AtLeastOnce,
         true,
     );
+    options.set_last_will(will);
+    Ok(options)
+}
+
+/// The options of the broker at `url` with `client_id`, `username` and `password`, a keep-alive
+/// of 30 s and no last will.
+///
+/// # Errors
+///
+/// `url` is not valid.
+fn connection(
+    url: &str,
+    client_id: &str,
+    username: &str,
+    password: &str,
+) -> anyhow::Result<MqttOptions> {
+    let mut options = MqttOptions::parse_url(format!("{url}?client_id={client_id}"))
+        .with_context(|| format!("mqtt.url {url} is not valid"))?;
     options
         .set_credentials(username, password)
-        .set_keep_alive(Duration::from_secs(30))
-        .set_last_will(will);
+        .set_keep_alive(Duration::from_secs(30));
     Ok(options)
+}
+
+/// Checks `username` and `password` on the broker at `url`: connects with the client ID
+/// `jarvis-check` and no last will, and waits for `CONNACK`. Thus the check does not disconnect
+/// the status client and does not publish `offline`.
+///
+/// # Errors
+///
+/// The broker refuses the user, or gives no `CONNACK` within [`CHECK_TIMEOUT`].
+pub async fn check(url: &str, username: &str, password: &str) -> Result<(), CheckFailure> {
+    let Ok(options) = connection(url, "jarvis-check", username, password) else {
+        return Err(CheckFailure::Unreachable);
+    };
+    let (_client, mut events) = AsyncClient::new(options, 1);
+    match tokio::time::timeout(CHECK_TIMEOUT, events.poll()).await {
+        Ok(Ok(Event::Incoming(Packet::ConnAck(_)))) => Ok(()),
+        Ok(Err(ConnectionError::ConnectionRefused(
+            ConnectReturnCode::BadUserNamePassword | ConnectReturnCode::NotAuthorized,
+        ))) => Err(CheckFailure::Refused),
+        _ => Err(CheckFailure::Unreachable),
+    }
 }
 
 /// Publishes the discovery message and the status of `status` at each connection with `options`,
@@ -299,6 +340,70 @@ mod tests {
         assert_eq!(answer, PUBACK, "the answer after DISCONNECT");
         drop(stream);
         task.await?;
+        Ok(())
+    }
+
+    /// A `rumqttd` broker on a free port with the one user `jarvis` and the password `secret`.
+    fn broker_with_user() -> anyhow::Result<SocketAddr> {
+        let address = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let config = format!(
+            "id = 0
+            [router]
+            max_connections = 10
+            max_outgoing_packet_count = 200
+            max_segment_size = 1048576
+            max_segment_count = 10
+            [v4.1]
+            name = \"v4\"
+            listen = \"{address}\"
+            next_connection_delay_ms = 1
+            [v4.1.connections]
+            connection_timeout_ms = 60000
+            max_payload_size = 20480
+            max_inflight_count = 100
+            auth = {{ jarvis = \"secret\" }}"
+        );
+        let mut broker = rumqttd::Broker::new(toml::from_str(&config)?);
+        std::thread::spawn(move || broker.start().map_err(Box::new));
+        while std::net::TcpStream::connect(address).is_err() {
+            std::thread::yield_now();
+        }
+        Ok(address)
+    }
+
+    /// The `CONNACK` return codes of MQTT 3.1.1 for a bad user name or password and for a user
+    /// that is not authorized.
+    const REFUSALS: [u8; 2] = [4, 5];
+
+    /// The check with a wrong password on a fake broker that answers `CONNECT` with the `CONNACK`
+    /// return code `code`.
+    async fn refused(code: u8) -> anyhow::Result<Result<(), CheckFailure>> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("mqtt://{}", listener.local_addr()?);
+        let broker = async {
+            let (mut stream, _) = listener.accept().await?;
+            anyhow::ensure!(stream.read(&mut [0; 1024]).await? > 0, "no CONNECT");
+            stream.write_all(&[0x20, 2, 0, code]).await?;
+            anyhow::Ok(stream)
+        };
+        let (checked, stream) = tokio::join!(check(&url, "jarvis", "wrong"), broker);
+        stream?;
+        Ok(checked)
+    }
+
+    /// AC-27.4-4. `rumqttd` closes the connection without `CONNACK` after a wrong password, so a
+    /// fake broker sends the refusals.
+    #[tokio::test]
+    async fn ac_27_4_4_mqtt_check_gives_ok_refused_and_unreachable() -> anyhow::Result<()> {
+        let broker = format!("mqtt://{}", broker_with_user()?);
+        assert_eq!(check(&broker, "jarvis", "secret").await, Ok(()));
+        for code in REFUSALS {
+            let checked = refused(code).await?;
+            assert_eq!(checked, Err(CheckFailure::Refused), "code {code}");
+        }
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let unreachable = check(&format!("mqtt://{closed}"), "jarvis", "secret").await;
+        assert_eq!(unreachable, Err(CheckFailure::Unreachable));
         Ok(())
     }
 }

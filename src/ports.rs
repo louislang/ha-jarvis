@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::channel::oneshot;
@@ -623,6 +624,34 @@ pub struct Setting {
     pub name: String,
     /// A JSON number, string or list of strings.
     pub value: Value,
+}
+
+/// The longest wait of a service check for an answer.
+pub const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Why a service check of the setup page fails.
+#[must_use]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CheckFailure {
+    /// No connection, or no answer within [`CHECK_TIMEOUT`].
+    Unreachable,
+    /// The service refuses the token or the user.
+    Refused,
+}
+
+impl CheckFailure {
+    /// The result of an HTTP check from the status `status`, or `None` without an answer.
+    ///
+    /// # Errors
+    ///
+    /// 401 gives `Refused`. Each other status except 200, or no answer, gives `Unreachable`.
+    pub fn http(status: Option<u16>) -> Result<(), Self> {
+        match status {
+            Some(200) => Ok(()),
+            Some(401) => Err(Self::Refused),
+            _ => Err(Self::Unreachable),
+        }
+    }
 }
 
 /// Why Jarvis refuses a save of the settings.

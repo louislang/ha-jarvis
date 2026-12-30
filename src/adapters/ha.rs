@@ -41,6 +41,8 @@ use crate::domain::state::ServiceCall;
 use crate::domain::state::Snapshot;
 use crate::domain::state::State;
 use crate::domain::state::TimerEnd;
+use crate::ports::CHECK_TIMEOUT;
+use crate::ports::CheckFailure;
 use crate::ports::Home;
 
 /// The sender of the events of all connections.
@@ -708,17 +710,42 @@ async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     config: &HaConfig,
 ) -> anyhow::Result<WebSocketStream<S>> {
     let deadline = Duration::from_millis(config.request_timeout_ms);
-    time::timeout(deadline, authenticate(transport, token, &config.url))
+    let (socket, reply) = time::timeout(deadline, authenticate(transport, token, &config.url))
         .await
-        .map_err(|_| anyhow::anyhow!("timeout error: no auth_ok within {deadline:?}"))?
+        .map_err(|_| anyhow::anyhow!("timeout error: no auth_ok within {deadline:?}"))??;
+    match reply.as_str() {
+        "auth_ok" => Ok(socket),
+        "auth_invalid" => anyhow::bail!("authentication error: HA rejected the token"),
+        other => anyhow::bail!(unexpected(other)),
+    }
 }
 
-/// Opens the WebSocket at `url` over `transport` and authenticates.
+/// Checks `token` on the HA WebSocket API at `url` over a transport that `connector` opens.
+///
+/// # Errors
+///
+/// HA rejects the token, or gives no `auth_ok` within [`CHECK_TIMEOUT`].
+pub async fn check<C, F, S>(url: &str, token: &str, connector: C) -> Result<(), CheckFailure>
+where
+    C: FnOnce() -> F,
+    F: Future<Output = io::Result<S>>,
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let reply = time::timeout(CHECK_TIMEOUT, authenticate(connector(), token, url)).await;
+    match reply.map(|sent| sent.map(|(_, kind)| kind)) {
+        Ok(Ok(kind)) if kind == "auth_ok" => Ok(()),
+        Ok(Ok(kind)) if kind == "auth_invalid" => Err(CheckFailure::Refused),
+        _ => Err(CheckFailure::Unreachable),
+    }
+}
+
+/// Opens the WebSocket at `url` over `transport` and sends `token`. Gives the socket and the
+/// type of the reply.
 async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
     transport: impl Future<Output = io::Result<S>>,
     token: &str,
     url: &str,
-) -> anyhow::Result<WebSocketStream<S>> {
+) -> anyhow::Result<(WebSocketStream<S>, String)> {
     let transport = transport.await.context("connection error")?;
     let (mut socket, _) = tokio_tungstenite::client_async(url, transport)
         .await
@@ -730,11 +757,8 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
         .send(Message::text(auth))
         .await
         .context("connection error")?;
-    match receive_type(&mut socket).await?.as_str() {
-        "auth_ok" => Ok(socket),
-        "auth_invalid" => anyhow::bail!("authentication error: HA rejected the token"),
-        other => anyhow::bail!(unexpected(other)),
-    }
+    let reply = receive_type(&mut socket).await?;
+    Ok((socket, reply))
 }
 
 /// Receives the next message, after any `Ping` and `Pong` frames, and gives its type.
@@ -1080,6 +1104,19 @@ mod tests {
         })
         .await;
         assert!(error.contains("timeout"), "not a timeout error: {error}");
+    }
+
+    /// AC-27.4-1.
+    #[tokio::test(start_paused = true)]
+    async fn ac_27_4_1_ha_check_gives_ok_refused_and_unreachable() -> anyhow::Result<()> {
+        let url = "ws://127.0.0.1:8123/api/websocket";
+        let fake = || async { Ok(open(FakeHaServer::authenticate)) };
+        assert_eq!(check(url, TOKEN, fake).await, Ok(()));
+        assert_eq!(check(url, "wrong", fake).await, Err(CheckFailure::Refused));
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let unreachable = check(url, TOKEN, || tokio::net::TcpStream::connect(closed)).await;
+        assert_eq!(unreachable, Err(CheckFailure::Unreachable));
+        Ok(())
     }
 
     /// The connections of one adapter, from the server side.

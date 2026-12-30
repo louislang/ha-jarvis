@@ -55,6 +55,8 @@ use crate::domain::learn::LearnedStatus;
 use crate::domain::speech;
 use crate::domain::state::ServiceCall;
 use crate::ports;
+use crate::ports::CHECK_TIMEOUT;
+use crate::ports::CheckFailure;
 use crate::ports::Reasoner;
 use crate::ports::Step;
 
@@ -919,6 +921,19 @@ impl Reasoner for OpenAiReasoner {
         let output = self.structured(proposal_format(), prompt).await?;
         Ok(ProposalFields::deserialize(output)?)
     }
+}
+
+/// Checks `key` with `GET <base>/v1/models`.
+///
+/// # Errors
+///
+/// `OpenAI` refuses the key, or gives no answer within [`CHECK_TIMEOUT`].
+pub async fn check(base: &str, key: &str) -> Result<(), CheckFailure> {
+    let Ok(client) = reqwest::Client::builder().timeout(CHECK_TIMEOUT).build() else {
+        return Err(CheckFailure::Unreachable);
+    };
+    let reply = client.get(format!("{base}/v1/models")).bearer_auth(key);
+    CheckFailure::http(reply.send().await.ok().map(|reply| reply.status().as_u16()))
 }
 
 #[cfg(test)]
@@ -1883,6 +1898,30 @@ mod tests {
         assert_eq!(requests.len(), 1);
         let request: Value = requests[0].body_json()?;
         assert_eq!(request["model"], "text-embedding-3-small");
+        Ok(())
+    }
+
+    /// The `OpenAI` check with the key `key` of a mock server that answers `status`.
+    async fn checked(status: u16) -> Result<(), CheckFailure> {
+        let server = MockServer::start().await;
+        Mock::given(matchers::method("GET"))
+            .and(matchers::path("/v1/models"))
+            .and(matchers::header("Authorization", "Bearer key"))
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        check(&server.uri(), "key").await
+    }
+
+    /// AC-27.4-2. The clock runs, because a paused clock ends `CHECK_TIMEOUT` while the check
+    /// waits for the socket.
+    #[tokio::test]
+    async fn ac_27_4_2_openai_check_gives_ok_refused_and_unreachable() -> anyhow::Result<()> {
+        assert_eq!(checked(200).await, Ok(()));
+        assert_eq!(checked(401).await, Err(CheckFailure::Refused));
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let unreachable = check(&format!("http://{closed}"), "key").await;
+        assert_eq!(unreachable, Err(CheckFailure::Unreachable));
         Ok(())
     }
 }
