@@ -75,8 +75,9 @@ jobs:
       # One line for each squash commit after the previous tag, without the spec and release PRs.
       - id: notes
         run: |
-          previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD^)
-          for commit in $(git rev-list --reverse "$previous..HEAD"); do
+          range=HEAD
+          if previous=$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null); then range="$previous..HEAD"; fi
+          for commit in $(git rev-list --reverse "$range"); do
             title=$(git log -1 --format=%s "$commit")
             case "$title" in Spec:* | Release:*) continue ;; esac
             echo "- **$title**: $(git log -1 --format=%b "$commit" | sed '/^$/d' | paste -sd ' ' -)"
