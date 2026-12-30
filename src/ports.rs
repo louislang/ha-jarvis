@@ -13,6 +13,7 @@ use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use jiff::Timestamp;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 use serde_json::Map;
 use serde_json::Value;
@@ -652,6 +653,64 @@ impl CheckFailure {
             _ => Err(Self::Unreachable),
         }
     }
+}
+
+/// A service that the setup page checks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Service {
+    /// Home Assistant.
+    Home,
+    /// The `OpenAI` API.
+    OpenAi,
+    /// The Plex server.
+    Plex,
+    /// The MQTT broker.
+    Mqtt,
+}
+
+/// The values of the setup page.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct SetupForm {
+    /// The setup code, which is `JARVIS_WEB_TOKEN`.
+    pub code: String,
+    /// The URL of HA, for example `http://homeassistant.local:8123`.
+    pub ha_url: String,
+    /// The long-lived access token of HA.
+    pub ha_token: String,
+    /// The `OpenAI` API key.
+    pub openai_key: String,
+    /// The URL of the Plex server, or `None` for no Plex plugin.
+    #[serde(default, deserialize_with = "filled")]
+    pub plex_url: Option<String>,
+    /// The Plex token.
+    #[serde(default, deserialize_with = "filled")]
+    pub plex_token: Option<String>,
+    /// The URL of the MQTT broker, or `None` for no status entity.
+    #[serde(default, deserialize_with = "filled")]
+    pub mqtt_url: Option<String>,
+    /// The user of the MQTT broker.
+    #[serde(default, deserialize_with = "filled")]
+    pub mqtt_username: Option<String>,
+    /// The password of the MQTT user.
+    #[serde(default, deserialize_with = "filled")]
+    pub mqtt_password: Option<String>,
+}
+
+/// `None` for an empty field, because a form sends each field, also an empty one.
+fn filled<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    let value: Option<String> = Option::deserialize(deserializer)?;
+    Ok(value.filter(|text| !text.is_empty()))
+}
+
+/// The driving port that the setup page calls to check and save the values of a new host.
+#[async_trait]
+pub trait Setup: Send + Sync {
+    /// Checks each service of `form`, then saves its values.
+    ///
+    /// # Errors
+    ///
+    /// Each failed check, with its service. Nothing is saved.
+    async fn save(&self, form: SetupForm) -> Result<(), Vec<(Service, CheckFailure)>>;
 }
 
 /// Why Jarvis refuses a save of the settings.

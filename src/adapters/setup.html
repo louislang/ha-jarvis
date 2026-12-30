@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jarvis setup</title>
+<style>
+  :root { color-scheme: light dark; font: 14px/1.43 Roboto, Noto, system-ui, sans-serif; }
+  body { margin: 0; padding: 16px; background: Canvas; color: CanvasText; }
+  form { max-width: 480px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 400; }
+  fieldset { margin: 0 0 16px; padding: 16px; border: 1px solid GrayText; border-radius: 12px; }
+  legend { font-size: 16px; font-weight: 500; }
+  label { display: block; padding: 8px 0; }
+  input { display: block; box-sizing: border-box; width: 100%; margin: 4px 0; padding: 8px 12px; font: inherit; font-size: 16px; }
+  small { color: GrayText; }
+  button { height: 40px; padding: 0 16px; border: 0; border-radius: 9999px; background: #009ac7; color: #fff; font: inherit; font-weight: 500; }
+</style>
+</head>
+<body>
+<form method="post">
+  <h1>Jarvis setup</h1>
+  <fieldset><legend>Setup code</legend>
+    <label>Setup code<input name="code" type="password" required autocomplete="off">
+      <small>The install script prints it. It is the value of JARVIS_WEB_TOKEN.</small></label></fieldset>
+  <fieldset><legend>Home Assistant</legend>
+    <label>URL<input name="ha_url" type="url" value="http://homeassistant.local:8123" required></label>
+    <label>Token<input name="ha_token" type="password" required autocomplete="off">
+      <small>In Home Assistant, open your profile, then Security. Under Long-lived access tokens, select Create token.</small></label></fieldset>
+  <fieldset><legend>OpenAI</legend>
+    <label>API key<input name="openai_key" type="password" required autocomplete="off">
+      <small>Create a key on the API keys page of the OpenAI platform.</small></label></fieldset>
+  <fieldset><legend>Plex (optional)</legend>
+    <label>URL<input name="plex_url" type="url" placeholder="http://plex.local:32400"></label>
+    <label>Token<input name="plex_token" type="password" autocomplete="off">
+      <small>In Plex Web, open Get Info of an item, then View XML. The token is the value of X-Plex-Token in the URL.</small></label></fieldset>
+  <fieldset><legend>MQTT (optional)</legend>
+    <label>URL<input name="mqtt_url" type="url" placeholder="mqtt://homeassistant.local:1883"></label>
+    <label>Username<input name="mqtt_username" autocomplete="off"></label>
+    <label>Password<input name="mqtt_password" type="password" autocomplete="off">
+      <small>A user of the broker, for example a Home Assistant user for the Mosquitto add-on.</small></label></fieldset>
+  <button type="submit">Check and save</button>
+</form>
+</body>
+</html>
