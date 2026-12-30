@@ -42,8 +42,7 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 ///
 /// `url` is not valid.
 pub fn options(url: &str, username: &str, password: &str) -> anyhow::Result<MqttOptions> {
-    let mut options = MqttOptions::parse_url(format!("{url}?client_id=jarvis"))
-        .with_context(|| format!("mqtt.url {url} is not valid"))?;
+    let mut options = connection(url, "jarvis", username, password)?;
     let offline = Status {
         state: State::Offline,
         message: None,
@@ -54,20 +53,39 @@ pub fn options(url: &str, username: &str, password: &str) -> anyhow::Result<Mqtt
         QoS::AtLeastOnce,
         true,
     );
-    options
-        .set_credentials(username, password)
-        .set_keep_alive(Duration::from_secs(30))
-        .set_last_will(will);
+    options.set_last_will(will);
     Ok(options)
 }
 
-/// Checks `username` and `password` on the broker at `url`: connects and waits for `CONNACK`.
+/// The options of the broker at `url` with `client_id`, `username` and `password`, a keep-alive
+/// of 30 s and no last will.
+///
+/// # Errors
+///
+/// `url` is not valid.
+fn connection(
+    url: &str,
+    client_id: &str,
+    username: &str,
+    password: &str,
+) -> anyhow::Result<MqttOptions> {
+    let mut options = MqttOptions::parse_url(format!("{url}?client_id={client_id}"))
+        .with_context(|| format!("mqtt.url {url} is not valid"))?;
+    options
+        .set_credentials(username, password)
+        .set_keep_alive(Duration::from_secs(30));
+    Ok(options)
+}
+
+/// Checks `username` and `password` on the broker at `url`: connects with the client ID
+/// `jarvis-check` and no last will, and waits for `CONNACK`. Thus the check does not disconnect
+/// the status client and does not publish `offline`.
 ///
 /// # Errors
 ///
 /// The broker refuses the user, or gives no `CONNACK` within [`CHECK_TIMEOUT`].
 pub async fn check(url: &str, username: &str, password: &str) -> Result<(), CheckFailure> {
-    let Ok(options) = options(url, username, password) else {
+    let Ok(options) = connection(url, "jarvis-check", username, password) else {
         return Err(CheckFailure::Unreachable);
     };
     let (_client, mut events) = AsyncClient::new(options, 1);
