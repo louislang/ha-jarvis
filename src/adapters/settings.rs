@@ -1,5 +1,5 @@
-//! The fields of the settings form: read and edit of `jarvis.toml` that keep its comments and
-//! order, and the backup, trial start marker and rollback of a save.
+//! The fields of the settings form: read of the merged configuration, edit of `settings.toml`
+//! that keeps its comments and order, and the backup, trial start marker and rollback of a save.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -7,11 +7,11 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
-use anyhow::Context;
 use serde_json::Value as Json;
 use toml_edit::Array;
 use toml_edit::DocumentMut;
 use toml_edit::Item;
+use toml_edit::TableLike;
 use toml_edit::Value;
 
 use crate::ports::Setting;
@@ -54,21 +54,23 @@ pub const FIELDS: [(&str, &[&str]); 8] = [
     ("Log", &["log.audio_days", "log.record_days"]),
 ];
 
-/// Each field of [`FIELDS`] with its value in `text`, in the order of [`FIELDS`], then the
-/// field `address.<entity>` of each key of `[address]` in the group `People`.
+/// The user file `settings.toml` beside the defaults `config`.
+#[must_use]
+pub fn user_file(config: &Path) -> PathBuf {
+    config.with_file_name("settings.toml")
+}
+
+/// Each field of [`FIELDS`] with its value in the merged configuration `merged`, in the order of
+/// [`FIELDS`], then the field `address.<entity>` of each key of `[address]` in the group `People`.
 ///
 /// # Errors
 ///
-/// `text` is not TOML, or it has no value for a field.
-pub fn read(text: &str) -> anyhow::Result<Vec<Setting>> {
-    let root: toml::Value = toml::from_str(text)?;
+/// `merged` has no value for a field.
+pub fn read(merged: &toml::Table) -> anyhow::Result<Vec<Setting>> {
     let mut settings = Vec::new();
     for (group, names) in FIELDS {
         for &name in names {
-            let value = name
-                .split('.')
-                .try_fold(&root, |value, key| value.get(key))
-                .with_context(|| format!("{name} is missing"))?;
+            let value = field(merged, name).map_err(anyhow::Error::msg)?;
             settings.push(Setting {
                 group,
                 name: name.to_owned(),
@@ -76,7 +78,7 @@ pub fn read(text: &str) -> anyhow::Result<Vec<Setting>> {
             });
         }
     }
-    let addresses = root.get("address").and_then(toml::Value::as_table);
+    let addresses = merged.get("address").and_then(toml::Value::as_table);
     for (entity, value) in addresses.into_iter().flatten() {
         settings.push(Setting {
             group: "People",
@@ -87,29 +89,56 @@ pub fn read(text: &str) -> anyhow::Result<Vec<Setting>> {
     Ok(settings)
 }
 
-/// `text` with each field of `changes` set to its new value. All other text stays, also the
-/// comments. A new value keeps the TOML type of the old value. A field `address.<entity>` sets
-/// the form of address of a person in `[address]`.
+/// `text`, the text of `settings.toml`, with each field of `changes` set to its new value. Adds
+/// the table and the key when `text` has none. All other text stays, also the comments. A new
+/// value has the TOML type of the value in the merged configuration `merged`. A field
+/// `address.<entity>` sets the form of address of a person in `[address]`.
 ///
 /// # Errors
 ///
-/// `text` is not TOML, a name is not in [`FIELDS`] or not in `text`, a value does not fit
-/// the TOML type of the old value, or an address is not of a person or not a string. The error
-/// names the field.
-pub fn edit(text: &str, changes: BTreeMap<String, Json>) -> Result<String, String> {
+/// `text` is not TOML, a name is not in [`FIELDS`] or not in `merged`, a value does not fit
+/// the TOML type of the merged value, or an address is not of a person or not a string. The
+/// error names the field.
+pub fn edit(
+    text: &str,
+    merged: &toml::Table,
+    changes: BTreeMap<String, Json>,
+) -> Result<String, String> {
     let mut document: DocumentMut = text.parse().map_err(|error| format!("{error}"))?;
     for (name, new) in changes {
         if let Some(entity) = name.strip_prefix("address.") {
             address(&mut document, &name, entity, &new)?;
             continue;
         }
-        let old = field(&mut document, &name)?;
-        let mut value = converted(old, &new)
-            .ok_or_else(|| format!("{name} needs a value of type {}", old.type_name()))?;
-        *value.decor_mut() = old.decor().clone();
-        *old = value;
+        let kind = field(merged, &name)?;
+        let (table, key) = name.split_once('.').unwrap_or_default();
+        // `insert` would reset the decor of an existing key, so the entry keeps its comments. An
+        // error drops the whole document, also a new empty entry.
+        let slot = section(&mut document, &name, table)?
+            .entry(key)
+            .or_insert(Item::None);
+        *slot = converted(kind, slot.as_value(), &new)
+            .map(Item::Value)
+            .ok_or_else(|| format!("{name} needs a value of type {}", kind.type_str()))?;
     }
     Ok(document.to_string())
+}
+
+/// The table `table` of `document`, added when `document` has none.
+///
+/// # Errors
+///
+/// `table` is not a table. The error names the field `name`.
+fn section<'document>(
+    document: &'document mut DocumentMut,
+    name: &str,
+    table: &str,
+) -> Result<&'document mut dyn TableLike, String> {
+    document
+        .entry(table)
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or_else(|| format!("{name} needs {table} to be a table"))
 }
 
 /// Sets the form of address of `entity` in `[address]` of `document` to the JSON string `new`,
@@ -126,11 +155,7 @@ fn address(document: &mut DocumentMut, name: &str, entity: &str, new: &Json) -> 
     let text = new
         .as_str()
         .ok_or_else(|| format!("{name} needs a value of type string"))?;
-    let table = document
-        .entry("address")
-        .or_insert_with(toml_edit::table)
-        .as_table_like_mut()
-        .ok_or_else(|| format!("{name} needs address to be a table"))?;
+    let table = section(document, name, "address")?;
     if text.is_empty() {
         table.remove(entity);
         return Ok(());
@@ -148,37 +173,41 @@ fn address(document: &mut DocumentMut, name: &str, entity: &str, new: &Json) -> 
     Ok(())
 }
 
-/// The value of the field `name` in `document`.
+/// The value of the field `name` in the merged configuration `merged`.
 ///
 /// # Errors
 ///
-/// `name` is not in [`FIELDS`] or not in `document`. The error names the field.
-fn field<'document>(
-    document: &'document mut DocumentMut,
+/// `name` is not in [`FIELDS`] or not in `merged`. The error names the field.
+fn field<'merged>(
+    merged: &'merged toml::Table,
     name: &str,
-) -> Result<&'document mut Value, String> {
+) -> Result<&'merged toml::Value, String> {
     if !FIELDS.iter().any(|(_, names)| names.contains(&name)) {
         return Err(format!("{name} is not a settings field"));
     }
-    name.split('.')
-        .try_fold(document.as_item_mut(), |item, key| item.get_mut(key))
-        .and_then(Item::as_value_mut)
-        .ok_or_else(|| format!("{name} is missing"))
+    let (table, key) = name.split_once('.').unwrap_or_default();
+    let value = merged.get(table).and_then(|table| table.get(key));
+    value.ok_or_else(|| format!("{name} is missing"))
 }
 
-/// `new` as a TOML value of the type of `old`, or `None` when the kinds do not match. A JSON
-/// number for a float becomes a float.
-fn converted(old: &Value, new: &Json) -> Option<Value> {
-    match (old, new) {
-        (Value::Integer(_), Json::Number(number)) => number.as_i64().map(Value::from),
-        (Value::Float(_), Json::Number(number)) => number.as_f64().map(Value::from),
-        (Value::String(_), Json::String(string)) => Some(Value::from(string.as_str())),
-        (Value::Array(array), Json::Array(items)) => {
+/// `new` as a TOML value of the type of `kind`, in the layout of `old`, the value in the text, or
+/// `None` when the kinds do not match. A JSON number for a float becomes a float.
+fn converted(kind: &toml::Value, old: Option<&Value>, new: &Json) -> Option<Value> {
+    let mut value = match (kind, new) {
+        (toml::Value::Integer(_), Json::Number(number)) => number.as_i64().map(Value::from),
+        (toml::Value::Float(_), Json::Number(number)) => number.as_f64().map(Value::from),
+        (toml::Value::String(_), Json::String(string)) => Some(Value::from(string.as_str())),
+        (toml::Value::Array(_), Json::Array(items)) => {
             let strings: Option<Vec<&str>> = items.iter().map(Json::as_str).collect();
-            strings.map(|strings| Value::Array(restyled(array, &strings)))
+            let layout = old.and_then(Value::as_array).cloned().unwrap_or_default();
+            strings.map(|strings| Value::Array(restyled(&layout, &strings)))
         }
         _ => None,
+    }?;
+    if let Some(old) = old {
+        *value.decor_mut() = old.decor().clone();
     }
+    Some(value)
 }
 
 /// `strings` in the layout of `old`: its comments before `]`, its trailing comma, and the
@@ -313,9 +342,19 @@ mod tests {
         BTreeMap::from([(name.to_owned(), value)])
     }
 
+    /// `text` as the merged configuration.
+    fn merged(text: &str) -> toml::Table {
+        toml::from_str(text).expect("the text is TOML")
+    }
+
+    /// The `edit` of `text` with the merged configuration [`REPOSITORY`].
+    fn edited(text: &str, name: &str, value: Json) -> Result<String, String> {
+        edit(text, &merged(REPOSITORY), change(name, value))
+    }
+
     #[test]
     fn ac_12_9d_1_read_gives_the_fields_in_order_with_the_file_values() -> anyhow::Result<()> {
-        let settings = read(REPOSITORY)?;
+        let settings = read(&merged(REPOSITORY))?;
         let names: Vec<&str> = settings
             .iter()
             .map(|setting| setting.name.as_str())
@@ -363,7 +402,7 @@ mod tests {
     #[test]
     fn ac_12_9d_2_edit_changes_only_that_line_and_keeps_its_comment() {
         let input = REPOSITORY.replace("endpoint_ms = 600", "endpoint_ms = 600 # end of speech");
-        let changed = edit(&input, change("asr.endpoint_ms", json!(700))).expect("valid change");
+        let changed = edited(&input, "asr.endpoint_ms", json!(700)).expect("valid change");
         let expected = input.replace("600 # end of speech", "700 # end of speech");
         assert_eq!(changed, expected, "only the endpoint_ms line differs");
     }
@@ -371,7 +410,7 @@ mod tests {
     #[test]
     fn ac_12_9d_2_edit_keeps_the_comments_inside_an_array() {
         let text = "[dialog]\ncancel = [\n    \"never mind\", # the usual\n    \"cancel\",\n    # more later\n]\n";
-        let edited = edit(text, change("dialog.cancel", json!(["stop", "cancel"])));
+        let edited = edited(text, "dialog.cancel", json!(["stop", "cancel"]));
         let expected = "[dialog]\ncancel = [\n    \"stop\", # the usual\n    \"cancel\",\n    # more later\n]\n";
         assert_eq!(edited.as_deref(), Ok(expected));
     }
@@ -379,28 +418,28 @@ mod tests {
     #[test]
     fn ac_12_9d_3_edit_refuses_fields_outside_the_form() {
         for name in ["ha.url", "ha.token_env"] {
-            let error = edit(REPOSITORY, change(name, json!("x"))).expect_err("not a field");
+            let error = edited(REPOSITORY, name, json!("x")).expect_err("not a field");
             assert!(error.contains(name), "{error:?} names {name}");
         }
     }
 
     #[test]
     fn ac_12_9d_4_edit_keeps_the_toml_type() {
-        let error = edit(REPOSITORY, change("asr.endpoint_ms", json!("700")))
-            .expect_err("a string for an integer");
+        let error =
+            edited("", "asr.endpoint_ms", json!("700")).expect_err("a string for an integer");
         assert!(
             error.contains("asr.endpoint_ms"),
             "{error:?} names the field"
         );
-        let changed = edit(REPOSITORY, change("habits.min_score", json!(3))).expect("a number");
-        assert!(changed.contains("min_score = 3.0"), "{changed}");
+        let changed = edited("", "habits.min_score", json!(3));
+        assert_eq!(changed.as_deref(), Ok("[habits]\nmin_score = 3.0\n"));
     }
 
     /// AC-15.9b-1.
     #[test]
     fn ac_15_9b_1_read_gives_each_form_of_address_in_people() -> anyhow::Result<()> {
         let text = format!("{REPOSITORY}\n[address]\n\"person.ali\" = \"Lady Lang\"\n");
-        let settings = read(&text)?;
+        let settings = read(&merged(&text))?;
         let expected = Setting {
             group: "People",
             name: "address.person.ali".to_owned(),
@@ -415,11 +454,11 @@ mod tests {
     fn ac_15_9b_2_edit_sets_removes_and_adds_the_form_of_address() {
         let name = "address.person.ali";
         let text = "[asr] # speech\n\n[address]\n\"person.ali\" = \"Lady Lang\" # Ali\n";
-        let set = edit(text, change(name, json!("Mrs Lang")));
+        let set = edited(text, name, json!("Mrs Lang"));
         assert_eq!(set, Ok(text.replace("Lady Lang", "Mrs Lang")));
-        let removed = edit(text, change(name, json!("")));
+        let removed = edited(text, name, json!(""));
         assert_eq!(removed, Ok("[asr] # speech\n\n[address]\n".to_owned()));
-        let added = edit("[asr] # speech\n", change(name, json!("Mrs Lang")));
+        let added = edited("[asr] # speech\n", name, json!("Mrs Lang"));
         let expected = "[asr] # speech\n\n[address]\n\"person.ali\" = \"Mrs Lang\"\n";
         assert_eq!(added.as_deref(), Ok(expected));
     }
@@ -428,7 +467,7 @@ mod tests {
     #[test]
     fn ac_15_9b_3_edit_refuses_an_address_of_no_person() {
         let name = "address.light.kitchen";
-        let error = edit(REPOSITORY, change(name, json!("Lamp"))).expect_err("not a person");
+        let error = edited(REPOSITORY, name, json!("Lamp")).expect_err("not a person");
         assert!(error.contains(name), "{error:?} names {name}");
     }
 
