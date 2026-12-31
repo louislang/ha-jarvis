@@ -2039,7 +2039,7 @@ async fn drain(
 ///
 /// # Errors
 ///
-/// `ha.url` is not `ws://host:port/...`. Jarvis has no TLS, so a `wss://` URL is an error too.
+/// `ha.url` is not a `ws://` URL with a host. Jarvis has no TLS, so a `wss://` URL is an error too.
 fn start_home<Connector, Transport, Stream>(
     ha: &HaConfig,
     token: &str,
@@ -2051,14 +2051,19 @@ where
     Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let url = &ha.url;
-    let authority = url
-        .strip_prefix("ws://")
-        .and_then(|rest| rest.split('/').next());
-    let address = authority.and_then(|authority| authority.rsplit_once(':'));
+    let parsed = reqwest::Url::parse(url)
+        .ok()
+        .filter(|parsed| parsed.scheme() == "ws");
     // TCP takes an IPv6 host without the brackets of the URL.
-    let host_port =
-        |(host, port): (&str, &str)| (host.trim_matches(['[', ']']).to_owned(), port.parse());
-    let Some((host, Ok(port))) = address.map(host_port) else {
+    let host = parsed.as_ref().and_then(reqwest::Url::host_str);
+    let address = host.zip(
+        parsed
+            .as_ref()
+            .and_then(reqwest::Url::port_or_known_default),
+    );
+    let Some((host, port)) =
+        address.map(|(host, port)| (host.trim_matches(['[', ']']).to_owned(), port))
+    else {
         anyhow::bail!(
             "ha.url = {url} is not valid: Jarvis has no TLS, so it must be ws://host:port/..."
         );
@@ -5584,6 +5589,23 @@ mod tests {
             websocket("http://127.0.0.1:8123/")?,
             "ws://127.0.0.1:8123/api/websocket"
         );
+        Ok(())
+    }
+
+    /// AC-27.5b-1.
+    #[tokio::test]
+    async fn ac_27_5b_1_start_home_takes_the_default_port() -> anyhow::Result<()> {
+        let ha = HaConfig {
+            url: websocket("http://127.0.0.1")?,
+            ..Config::parse(include_str!("../jarvis.toml"))?.ha
+        };
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let connector = move |host: &str, port: u16| {
+            sender.send((host.to_owned(), port)).ok();
+            future::pending::<io::Result<tokio::io::DuplexStream>>()
+        };
+        let _home = start_home(&ha, "token", connector)?;
+        assert_eq!(receiver.recv().await, Some(("127.0.0.1".to_owned(), 80)));
         Ok(())
     }
 
