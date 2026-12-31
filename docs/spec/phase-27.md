@@ -180,7 +180,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 **Goal:** Add the `Setup` port and the server of the setup page. Sub-phase 27.5b then serves the page in setup mode.
 
 - **Implements:** G28. **Depends on:** 27.4.
-- **Files:** create `src/adapters/setup.rs`, `src/adapters/setup.html`. Modify `src/ports.rs`, `src/testing/fakes.rs`.
+- **Files:** create `src/adapters/setup.rs`, `src/adapters/setup.html`. Modify `src/ports.rs`, `src/testing/fakes.rs`, `src/lib.rs` (the module), `Cargo.toml` (the `form` feature of `axum`).
 
 **Model.**
 

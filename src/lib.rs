@@ -194,6 +194,7 @@ pub mod adapters {
     pub mod plex;
     pub mod process;
     pub mod settings;
+    pub mod setup;
     pub mod sherpa;
     pub mod sqlite;
     pub mod supertonic;

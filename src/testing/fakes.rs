@@ -94,6 +94,7 @@ use crate::domain::state_cache::StateCache;
 use crate::domain::training::TrainingSet;
 use crate::ports::Assistant;
 use crate::ports::Change;
+use crate::ports::CheckFailure;
 use crate::ports::Classifier;
 use crate::ports::Clip;
 use crate::ports::ClipStore;
@@ -119,7 +120,10 @@ use crate::ports::Reasoner;
 use crate::ports::Refusal;
 use crate::ports::Review;
 use crate::ports::RowStore;
+use crate::ports::Service;
 use crate::ports::Setting;
+use crate::ports::Setup;
+use crate::ports::SetupForm;
 use crate::ports::SpeechToText;
 use crate::ports::Status;
 use crate::ports::Step;
@@ -1715,6 +1719,24 @@ impl Control for FakeControl {
     }
 
     async fn stop_clips(&self, _: &str) {}
+}
+
+/// A `Setup` that records each form and gives a set result.
+#[derive(Default)]
+pub struct FakeSetup {
+    /// Each form of `save`, in order.
+    pub forms: Mutex<Vec<SetupForm>>,
+    /// The failures of each save, or none to accept it.
+    pub failures: Vec<(Service, CheckFailure)>,
+}
+
+#[async_trait]
+impl Setup for FakeSetup {
+    async fn save(&self, form: SetupForm) -> Result<(), Vec<(Service, CheckFailure)>> {
+        lock(&self.forms).push(form);
+        let accepted = self.failures.is_empty().then_some(());
+        accepted.ok_or_else(|| self.failures.clone())
+    }
 }
 
 /// A `Clock` that always gives one time.
