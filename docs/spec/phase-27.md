@@ -228,7 +228,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 
 **Acceptance criteria.**
 
-- AC-27.5b-1: `install` with the HA URL `http://127.0.0.1:8123` and no `settings.toml` writes `[ha]` with `url = "ws://127.0.0.1:8123/api/websocket"` and an empty `settings.toml.bak`. With Plex and MQTT URLs, the file also has `[plugins.plex]` and `[mqtt]` with `url`. A comment of the old `settings.toml` stays.
+- AC-27.5b-1: `install` with the HA URL `http://127.0.0.1:8123` and no `settings.toml` writes `[ha]` with `url = "ws://127.0.0.1:8123/api/websocket"` and an empty `settings.toml.bak`. With Plex and MQTT URLs, the file also has `[plugins.plex]` and `[mqtt]` with `url`. A comment of the old `settings.toml` stays. The HA URL `https://127.0.0.1:8123/lovelace/?a=1#b` gives `wss://127.0.0.1:8123/api/websocket`.
 - AC-27.5b-2: `write_env` on a file with the mode 644, the line `JARVIS_WEB_TOKEN=x` and an old `HA_TOKEN` line sets `HA_TOKEN` and `OPENAI_API_KEY` in single quotes, keeps the `JARVIS_WEB_TOKEN` line and gives the mode 600. A missing file is made. A value with `'` gives an error, and the file does not change.
 - AC-27.5b-3: An `install` whose merged configuration fails the checks of the start changes no file.
 - AC-27.5b-4: The shipped `jarvis.toml` has no `ha.url`. A start without `ha.url` fails, and the error names `ha.url`.

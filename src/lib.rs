@@ -1002,7 +1002,7 @@ pub fn install(path: &Path, form: &SetupForm) -> anyhow::Result<()> {
     ]);
     // Before the first write, so that a refused token leaves the user file as it was.
     adapters::settings::quotable(&tokens)?;
-    let websocket = websocket(&form.ha_url);
+    let websocket = websocket(&form.ha_url)?;
     let urls = given(&[
         ("ha.url", Some(websocket.as_str())),
         ("plugins.plex.url", form.plex_url.as_deref()),
@@ -1022,11 +1022,22 @@ fn given<'value>(
     given.flatten().collect()
 }
 
-/// The HA WebSocket URL of the HA URL `url`: `http` becomes `ws`, `https` becomes `wss`, and the
-/// path is `/api/websocket`.
-fn websocket(url: &str) -> String {
-    let base = url.strip_prefix("http").map(|rest| format!("ws{rest}"));
-    format!("{}/api/websocket", base.as_deref().unwrap_or(url))
+/// The HA WebSocket URL of the HA URL `url`: `http` becomes `ws`, `https` becomes `wss`, the path
+/// is `/api/websocket`, and the query and fragment go.
+fn websocket(url: &str) -> anyhow::Result<String> {
+    let mut websocket = reqwest::Url::parse(url)?;
+    let scheme = if websocket.scheme() == "https" {
+        "wss"
+    } else {
+        "ws"
+    };
+    websocket
+        .set_scheme(scheme)
+        .map_err(|()| anyhow::anyhow!("{url} is not an HTTP URL"))?;
+    websocket.set_path("/api/websocket");
+    websocket.set_query(None);
+    websocket.set_fragment(None);
+    Ok(websocket.into())
 }
 
 /// The refusal of `error`, with its message.
@@ -5561,6 +5572,18 @@ mod tests {
         let ha = "[ha]\nurl = \"ws://127.0.0.1:8123/api/websocket\"\n";
         assert_eq!(read(&folder.path().join("settings.toml"))?, ha);
         assert_eq!(read(&user_beside(&config, ".bak"))?, "");
+        Ok(())
+    }
+
+    /// AC-27.5b-1.
+    #[test]
+    fn ac_27_5b_1_websocket_replaces_the_path_query_and_fragment() -> anyhow::Result<()> {
+        let url = websocket("https://127.0.0.1:8123/lovelace/?a=1#b")?;
+        assert_eq!(url, "wss://127.0.0.1:8123/api/websocket");
+        assert_eq!(
+            websocket("http://127.0.0.1:8123/")?,
+            "ws://127.0.0.1:8123/api/websocket"
+        );
         Ok(())
     }
 
