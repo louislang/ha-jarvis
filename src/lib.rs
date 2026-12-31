@@ -136,6 +136,7 @@ use crate::ports::PluginRequests;
 use crate::ports::Reasoner;
 use crate::ports::Refusal;
 use crate::ports::Setting;
+use crate::ports::SetupForm;
 use crate::ports::SpeechToText;
 use crate::ports::State;
 use crate::ports::Status;
@@ -535,7 +536,8 @@ pub enum Device {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct HaConfig {
-    /// URL of the HA WebSocket API.
+    /// URL of the HA WebSocket API. Empty without the key: not set.
+    #[serde(default)]
     pub url: String,
     /// Deadline of the authentication and of each request except an announce.
     pub request_timeout_ms: u64,
@@ -928,23 +930,16 @@ impl Controller {
         }
     }
 
-    /// Writes the user file with `changes` after the checks of the start on its merge over the
-    /// defaults, and keeps the old text as the backup. First removes the reason of an earlier
-    /// rollback, so that a failure there leaves both files unchanged.
+    /// Writes the user file with `changes` as [`replace_user`] does.
     ///
     /// # Errors
     ///
     /// A file cannot be read or written, or `edit` or the check of the merge fails.
     fn written(&self, changes: BTreeMap<String, Value>) -> Result<(), Refusal> {
-        let user = adapters::settings::user_file(&self.config);
         let text = user_text(&self.config).map_err(invalid)?;
         let before = merged(&self.config, &text).map_err(invalid)?;
         let new = adapters::settings::edit(&text, &before, changes).map_err(Refusal::Invalid)?;
-        Config::from_merged(merged(&self.config, &new).map_err(invalid)?).map_err(invalid)?;
-        adapters::settings::clear_rollback(&user)
-            .and_then(|()| write_atomic(&adapters::settings::beside(&user, ".bak"), &text))
-            .and_then(|()| write_atomic(&user, &new))
-            .map_err(invalid)
+        replace_user(&self.config, &text, &new).map_err(invalid)
     }
 
     /// Completes when `shutdown` completes or after a save.
@@ -972,6 +967,66 @@ impl Controller {
         });
         Ended::Stop
     }
+}
+
+/// Writes `new` to the user file beside the defaults `config` after the checks of the start on its
+/// merge, and keeps `old`, the text before, as the backup. First removes the reason of an earlier
+/// rollback, so that a failure there leaves both files unchanged.
+///
+/// # Errors
+///
+/// A file cannot be read or written, or the check of the merge fails.
+fn replace_user(config: &Path, old: &str, new: &str) -> anyhow::Result<()> {
+    Config::from_merged(merged(config, new)?)?;
+    let user = adapters::settings::user_file(config);
+    adapters::settings::clear_rollback(&user)?;
+    write_atomic(&adapters::settings::beside(&user, ".bak"), old)?;
+    write_atomic(&user, new)
+}
+
+/// Saves the checked setup form `form` for the configuration file `path`: the HA WebSocket URL
+/// and the Plex and MQTT URLs into the user file as a save of the settings does, then the tokens
+/// into `jarvis.env` beside `path`.
+///
+/// # Errors
+///
+/// A file cannot be read or written, the check of the merge fails, or a token has `'` or a line
+/// break.
+pub fn install(path: &Path, form: &SetupForm) -> anyhow::Result<()> {
+    let tokens = given(&[
+        ("HA_TOKEN", Some(form.ha_token.as_str())),
+        ("OPENAI_API_KEY", Some(form.openai_key.as_str())),
+        ("PLEX_TOKEN", form.plex_token.as_deref()),
+        ("MQTT_USERNAME", form.mqtt_username.as_deref()),
+        ("MQTT_PASSWORD", form.mqtt_password.as_deref()),
+    ]);
+    // Before the first write, so that a refused token leaves the user file as it was.
+    adapters::settings::quotable(&tokens)?;
+    let websocket = websocket(&form.ha_url);
+    let urls = given(&[
+        ("ha.url", Some(websocket.as_str())),
+        ("plugins.plex.url", form.plex_url.as_deref()),
+        ("mqtt.url", form.mqtt_url.as_deref()),
+    ]);
+    let text = user_text(path)?;
+    let new = adapters::settings::edit_urls(&text, &urls).map_err(anyhow::Error::msg)?;
+    replace_user(path, &text, &new)?;
+    adapters::settings::write_env(&path.with_file_name("jarvis.env"), &tokens)
+}
+
+/// The entries of `entries` that have a value.
+fn given<'value>(
+    entries: &[(&'value str, Option<&'value str>)],
+) -> Vec<(&'value str, &'value str)> {
+    let given = entries.iter().map(|&(name, value)| Some((name, value?)));
+    given.flatten().collect()
+}
+
+/// The HA WebSocket URL of the HA URL `url`: `http` becomes `ws`, `https` becomes `wss`, and the
+/// path is `/api/websocket`.
+fn websocket(url: &str) -> String {
+    let base = url.strip_prefix("http").map(|rest| format!("ws{rest}"));
+    format!("{}/api/websocket", base.as_deref().unwrap_or(url))
 }
 
 /// The refusal of `error`, with its message.
@@ -2909,6 +2964,14 @@ mod tests {
     /// A valid configuration with every field.
     const VALID: &str = include_str!("../jarvis.toml");
 
+    /// `VALID` with the `ha.url` that the setup page writes.
+    fn with_ha() -> String {
+        VALID.replace(
+            "[ha]\n",
+            "[ha]\nurl = \"ws://homeassistant.local:8123/api/websocket\"\n",
+        )
+    }
+
     /// Returns the text of the error that `Config::parse` gives for `text`.
     fn parse_error(text: &str) -> String {
         Config::parse(text)
@@ -3104,7 +3167,7 @@ mod tests {
             pools: PathBuf::from("pools.json"),
             tv: String::new(),
             ha: HaConfig {
-                url: "ws://homeassistant.local:8123/api/websocket".to_owned(),
+                url: String::new(),
                 request_timeout_ms: 30000,
                 announce_timeout_s: 60,
             },
@@ -3311,15 +3374,22 @@ mod tests {
     /// AC-1.1-3.
     #[test]
     fn ac_1_1_3_wrong_type_names_field() {
-        let error = parse_error(&VALID.replace("url = \"ws://", "url = 1 # \"ws://"));
-        assert!(error.contains("url"), "error has no field: {error}");
+        let error =
+            parse_error(&VALID.replace("request_timeout_ms = 30000", "request_timeout_ms = \"a\""));
+        assert!(
+            error.contains("request_timeout_ms"),
+            "error has no field: {error}"
+        );
     }
 
     /// AC-1.1-4.
     #[test]
     fn ac_1_1_4_missing_field_names_field() {
-        let error = parse_error(&VALID.replace("url = \"ws://", "# url = \"ws://"));
-        assert!(error.contains("url"), "error has no field: {error}");
+        let error = parse_error(&VALID.replace("request_timeout_ms", "# request_timeout_ms"));
+        assert!(
+            error.contains("request_timeout_ms"),
+            "error has no field: {error}"
+        );
     }
 
     /// AC-1.1-5.
@@ -3949,7 +4019,7 @@ mod tests {
 
     /// `VALID` with [`PLEX_SECTION`].
     fn with_plex() -> String {
-        format!("{VALID}{PLEX_SECTION}")
+        format!("{}{PLEX_SECTION}", with_ha())
     }
 
     /// The tool names of the registry of the configuration `text` with every variable set.
@@ -4246,11 +4316,11 @@ mod tests {
         Ok(format!("{error:#}"))
     }
 
-    /// `VALID` with the files `pools.json`, `habits.json`, `jarvis.db`, `training.json` and
+    /// [`with_ha`] with the files `pools.json`, `habits.json`, `jarvis.db`, `training.json` and
     /// `generated.json` in `folder`.
     fn with_stores_in(folder: &Path) -> String {
         let in_folder = |file: &str| format!("\"{}\"", folder.join(file).display());
-        let text = VALID.replace("\"pools.json\"", &in_folder("pools.json"));
+        let text = with_ha().replace("\"pools.json\"", &in_folder("pools.json"));
         let text = text.replace("\"jarvis.db\"", &in_folder("jarvis.db"));
         let text = text.replace("\"training.json\"", &in_folder("training.json"));
         let text = text.replace("\"generated.json\"", &in_folder("generated.json"));
@@ -4296,7 +4366,7 @@ mod tests {
             ("ws:", "wss:", "ha.url"),
         ];
         for (from, to, field) in cases {
-            let error = run_error(&VALID.replace(from, to)).await?;
+            let error = run_error(&with_ha().replace(from, to)).await?;
             assert!(error.contains(field), "the error has no {field}: {error}");
         }
         Ok(())
@@ -5463,6 +5533,100 @@ mod tests {
         let user = read(&folder.path().join("settings.toml"))?;
         assert_eq!(user, format!("tv = \"{entity}\"\n"));
         assert_eq!(shown(&control, "tv")?, json!(entity));
+        Ok(())
+    }
+
+    /// A setup form with the HA URL `http://127.0.0.1:8123`, the HA and `OpenAI` tokens, and the
+    /// Plex URL `plex_url` and the MQTT URL `mqtt_url`.
+    fn setup_form(plex_url: Option<&str>, mqtt_url: Option<&str>) -> SetupForm {
+        SetupForm {
+            code: "code".to_owned(),
+            ha_url: "http://127.0.0.1:8123".to_owned(),
+            ha_token: "ha".to_owned(),
+            openai_key: "sk".to_owned(),
+            plex_url: plex_url.map(str::to_owned),
+            plex_token: None,
+            mqtt_url: mqtt_url.map(str::to_owned),
+            mqtt_username: None,
+            mqtt_password: None,
+        }
+    }
+
+    /// AC-27.5b-1.
+    #[test]
+    fn ac_27_5b_1_install_writes_the_ha_url_and_an_empty_backup() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let config = config_in(folder.path(), VALID)?;
+        install(&config, &setup_form(None, None))?;
+        let ha = "[ha]\nurl = \"ws://127.0.0.1:8123/api/websocket\"\n";
+        assert_eq!(read(&folder.path().join("settings.toml"))?, ha);
+        assert_eq!(read(&user_beside(&config, ".bak"))?, "");
+        Ok(())
+    }
+
+    /// AC-27.5b-1.
+    #[test]
+    fn ac_27_5b_1_install_adds_plex_and_mqtt_and_keeps_a_comment() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let config = config_in(folder.path(), VALID)?;
+        let user = folder.path().join("settings.toml");
+        fs::write(&user, "# my voice\n[tts]\nvoice = 3\n")?;
+        let (plex, mqtt) = ("http://127.0.0.1:32400", "mqtt://127.0.0.1:1883");
+        install(&config, &setup_form(Some(plex), Some(mqtt)))?;
+        let text = read(&user)?;
+        let settings: toml::Table = toml::from_str(&text)?;
+        assert_eq!(settings["plugins"]["plex"]["url"].as_str(), Some(plex));
+        assert_eq!(settings["mqtt"]["url"].as_str(), Some(mqtt));
+        assert!(text.starts_with("# my voice\n"), "no comment: {text}");
+        Ok(())
+    }
+
+    /// AC-27.5b-3.
+    #[test]
+    fn ac_27_5b_3_install_with_an_invalid_merge_changes_no_file() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let config = config_in(folder.path(), VALID)?;
+        let (user, old) = (
+            folder.path().join("settings.toml"),
+            "[ha]\nrequest_timeout_ms = 0\n",
+        );
+        fs::write(&user, old)?;
+        let error = install(&config, &setup_form(None, None)).err();
+        let error = format!("{:#}", error.context("install succeeded")?);
+        assert!(error.contains("ha.request_timeout_ms"), "{error}");
+        assert_eq!(
+            (read(&user)?, read(&config)?),
+            (old.to_owned(), VALID.to_owned())
+        );
+        assert_eq!(fs::read_dir(folder.path())?.count(), 2, "a new file");
+        Ok(())
+    }
+
+    /// AC-27.5b-3: a token that `jarvis.env` cannot hold stops the save before the first write.
+    #[test]
+    fn ac_27_5b_3_install_with_a_quote_in_a_token_changes_no_file() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let config = config_in(folder.path(), VALID)?;
+        let form = SetupForm {
+            ha_token: "a'b".to_owned(),
+            ..setup_form(None, None)
+        };
+        let error = format!(
+            "{:#}",
+            install(&config, &form).err().context("install succeeded")?
+        );
+        assert!(error.contains("HA_TOKEN"), "{error}");
+        assert_eq!(fs::read_dir(folder.path())?.count(), 1, "a new file");
+        Ok(())
+    }
+
+    /// AC-27.5b-4.
+    #[tokio::test(start_paused = true)]
+    async fn ac_27_5b_4_start_without_ha_url_fails_with_its_name() -> anyhow::Result<()> {
+        let defaults: toml::Table = toml::from_str(VALID)?;
+        assert_eq!(defaults["ha"].get("url"), None, "jarvis.toml has ha.url");
+        let error = run_error(VALID).await?;
+        assert!(error.contains("ha.url"), "the error has no ha.url: {error}");
         Ok(())
     }
 
