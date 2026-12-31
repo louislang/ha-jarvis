@@ -18,7 +18,7 @@ You chose these rules (2026-12-23):
 |---|---|---|
 | `jarvis.toml` | `[plugins.plex]` with `url = "http://plex.local:32400"` | No section. The setup page writes it into `settings.toml`. |
 | `jarvis.toml` | `[mqtt]` with `url = "mqtt://homeassistant.local:1883"` | No section. The setup page writes it into `settings.toml`. |
-| `jarvis.toml` | `[ha]` `url` | No key. The setup page writes it (sub-phase 27.5b). |
+| `jarvis.toml` | `[ha]` `url` | No key. The setup page writes it (sub-phases 27.5b and 27.5c). |
 | `jarvis.toml` | `learn.plugin_requests = "plugin-requests"` (the plugin workflow of the developer, decision 32) | No key. |
 | `jarvis.toml` | Comments with `person.louis`, `"person.ali" = "Lady Lang"` and `assist_satellite.carson_bedroom` | `person.alex`, `"person.alex" = "Captain"` and `assist_satellite.bedroom`. |
 | `intents.toml` | `entity = "media_player.living_room"` in each TV intent | `entity = "{{ tv }}"`, with the new setting `tv`. |
@@ -26,7 +26,7 @@ You chose these rules (2026-12-23):
 
 The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the spec (decision 42), and so do the ports, the time limits, the thresholds, the model files, the Open-Meteo URL and the seed examples. The TV playback through Plezy on an Apple TV (decision 35) stays a requirement of the TV intents, not data of the house. `src/testing/house.json` does not change.
 
-**State.** No sub-phase adds a Quint model. Setup mode has one state change, the exit after a save, and the process manager starts Jarvis again. The settings split changes how files load and save, not a life cycle. No sub-phase adds a domain function, so no sub-phase adds a Verus proof. **Sub-phases.** The work has about 3400 lines, so the phase has 14 sub-phases of at most 400 lines each: 27.1 (about 230 lines), 27.2 (220), 27.2b (250), 27.3 (240), 27.4 (320), 27.5 (350), 27.5b (300), 27.6 (150), 27.7 (80), 27.8 (340), 27.9 (180), 27.10 (120), 27.11 (330) and 27.11b (340). A spec PR has the limit of 400 lines too, so two spec PRs wrote this file.
+**State.** No sub-phase adds a Quint model. Setup mode has one state change, the exit after a save, and the process manager starts Jarvis again. The settings split changes how files load and save, not a life cycle. No sub-phase adds a domain function, so no sub-phase adds a Verus proof. **Sub-phases.** The work has about 3700 lines, so the phase has 15 sub-phases of at most 400 lines each: 27.1 (about 230 lines), 27.2 (220), 27.2b (250), 27.3 (240), 27.4 (320), 27.5 (350), 27.5b (215), 27.5c (355), 27.6 (150), 27.7 (80), 27.8 (340), 27.9 (180), 27.10 (120), 27.11 (330) and 27.11b (340). A spec PR has the limit of 400 lines too, so two spec PRs wrote this file.
 
 ---
 
@@ -160,7 +160,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 - `openai::check(base, key)` sends `GET <base>/v1/models` with the key. 200 gives `Ok`. 401 gives `Refused`.
 - `plex::check(url, token)` sends `GET <url>/library/sections` with the header `X-Plex-Token`. 200 gives `Ok`. 401 gives `Refused`.
 - `mqtt::check(url, username, password)` connects with `rumqttc` and waits for `CONNACK`. `Success` gives `Ok`. `NotAuthorized` and `BadUserNamePassword` give `Refused`.
-- Each other result gives `Unreachable`. Sub-phase 27.5b calls the checks. The library is public, so the functions are not dead code before it.
+- Each other result gives `Unreachable`. Sub-phase 27.5c calls the checks. The library is public, so the functions are not dead code before it.
 
 **Acceptance criteria.**
 
@@ -177,7 +177,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 
 ### 27.5 Setup Page
 
-**Goal:** Add the `Setup` port and the server of the setup page. Sub-phase 27.5b then serves the page in setup mode.
+**Goal:** Add the `Setup` port and the server of the setup page. Sub-phase 27.5c then serves the page in setup mode.
 
 - **Implements:** G28. **Depends on:** 27.4.
 - **Files:** create `src/adapters/setup.rs`, `src/adapters/setup.html`. Modify `src/ports.rs`, `src/testing/fakes.rs`, `src/lib.rs` (the module), `Cargo.toml` (the `form` feature of `axum`).
@@ -210,37 +210,68 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 
 ---
 
-### 27.5b Setup Mode
+### 27.5b Setup Save
 
-**Goal:** Start in setup mode when the HA URL or a required token is not set, save the checked values of the setup page, and start again in normal mode. A new host then needs no edit of a file.
+**Goal:** Save the values of a checked setup form: the URLs into `settings.toml` and the tokens into `jarvis.env`. Sub-phase 27.5c then calls the save from the setup page.
 
 - **Implements:** G28. **Depends on:** 27.2b, 27.5.
-- **Files:** modify `src/lib.rs`, `src/adapters/settings.rs`, `jarvis.toml`, `README.md` (the setup page, `CLAUDE.md` workflow item 15).
+- **Files:** modify `src/lib.rs`, `src/adapters/settings.rs`, `src/adapters/ha.rs` (the test configuration sets `url`), `jarvis.toml`, `README.md` (`ha.url` in `settings.toml`, `CLAUDE.md` workflow item 15).
 
 **Model.**
 
-- `ha.url` becomes optional, and `jarvis.toml` has no `ha.url`.
-- After `begin`, `serve` starts in setup mode when `ha.url` is not set, or when `HA_TOKEN` or `OPENAI_API_KEY` is not set or is empty. Both modes need `JARVIS_WEB_TOKEN`, and setup mode uses it as the setup code.
-- Setup mode loads no model, opens no HA connection and serves no Wyoming port. It logs `setup mode: open http://<host>:<port>/` and runs `setup::serve` on `web.listen` with `Installer`. After the save, `serve` gives `Ended::Restart`. Thus Jarvis exits with code 75, and the process manager starts it again.
-- `Installer` in `src/lib.rs` implements `Setup`:
+- `ha.url` becomes optional: an absent or empty value is not set. `jarvis.toml` has no `ha.url`. Until sub-phase 27.5c, a start without `ha.url` fails, and the error names `ha.url`. The README tells you to put `ha.url` into `settings.toml`.
+- `install(path, form)` in `src/lib.rs` saves `form` for the configuration file `path`:
   1. It makes the HA WebSocket URL from the HA URL: `http` becomes `ws`, `https` becomes `wss`, and the path is `/api/websocket`.
-  2. It runs the checks of sub-phase 27.4 at the same time: HA and OpenAI, Plex when `plex_url` is set, and MQTT when `mqtt_url` is set. The HA check uses the `connector` of the start.
-  3. With one or more failures, it changes no file.
-  4. Else it saves `ha.url`, and `plugins.plex.url` and `mqtt.url` when they are set, into `settings.toml` as the settings form does (sub-phase 27.2b). Thus a failed first start puts the old file back, and Jarvis starts in setup mode again. Then `settings::write_env` sets the tokens in `jarvis.env` in the folder of the configuration file.
-- `settings::write_env(path, entries)` keeps the other lines of the file, writes atomically and sets the mode 600. The systemd unit (sub-phase 27.8) and the start command of the Docker image read `jarvis.env` at each start. Jarvis does not read it.
+  2. It saves `ha.url`, and `plugins.plex.url` and `mqtt.url` when they are set, into `settings.toml` as the settings form does (sub-phase 27.2b), with `settings::edit_urls`. When the merged configuration fails the checks of the start, it changes no file. A failed first start puts the old file back.
+  3. Then `settings::write_env` sets `HA_TOKEN` and `OPENAI_API_KEY`, and `PLEX_TOKEN`, `MQTT_USERNAME` and `MQTT_PASSWORD` when they are set, in `jarvis.env` in the folder of `path`.
+- `settings::write_env(path, entries)` keeps the other lines of the file, writes each value in single quotes, writes atomically and sets the mode 600. A value with `'` or a line break gives an error, and the file does not change. The systemd unit (sub-phase 27.8) and the `sh` start command of the Docker image (sub-phase 27.9) both read single-quoted values. Jarvis does not read the file.
 
 **Acceptance criteria.**
 
-- AC-27.5b-1: With the shipped `jarvis.toml`, a CPU `settings.toml` and only `JARVIS_WEB_TOKEN` set, `run` serves the setup page on `web.listen`, and a connection to `listen` is refused.
-- AC-27.5b-2: A `POST` with the HA URL `http://127.0.0.1:<port>` of the fake HA, its token, and an OpenAI key that `wiremock` accepts gives 200. `settings.toml` has `[ha]` with `url = "ws://127.0.0.1:<port>/api/websocket"`. `jarvis.env` has the mode 600, `HA_TOKEN`, `OPENAI_API_KEY` and the old `JARVIS_WEB_TOKEN` line. `run` gives `Ended::Restart`.
-- AC-27.5b-3: With a wrong HA token, the `POST` gives 422, and `settings.toml` and `jarvis.env` do not change.
-- AC-27.5b-4: With Plex and MQTT values that their fake servers accept, `settings.toml` also has `[plugins.plex]` with `url` and `[mqtt]` with `url`, and `jarvis.env` has `PLEX_TOKEN`, `MQTT_USERNAME` and `MQTT_PASSWORD`.
-- AC-27.5b-5: With `ha.url` in `settings.toml` and no `HA_TOKEN`, Jarvis starts in setup mode. Without `JARVIS_WEB_TOKEN`, the start fails, and the error names it.
+- AC-27.5b-1: `install` with the HA URL `http://127.0.0.1:8123` and no `settings.toml` writes `[ha]` with `url = "ws://127.0.0.1:8123/api/websocket"` and an empty `settings.toml.bak`. With Plex and MQTT URLs, the file also has `[plugins.plex]` and `[mqtt]` with `url`. A comment of the old `settings.toml` stays.
+- AC-27.5b-2: `write_env` on a file with the mode 644, the line `JARVIS_WEB_TOKEN=x` and an old `HA_TOKEN` line sets `HA_TOKEN` and `OPENAI_API_KEY` in single quotes, keeps the `JARVIS_WEB_TOKEN` line and gives the mode 600. A missing file is made. A value with `'` gives an error, and the file does not change.
+- AC-27.5b-3: An `install` whose merged configuration fails the checks of the start changes no file.
+- AC-27.5b-4: The shipped `jarvis.toml` has no `ha.url`. A start without `ha.url` fails, and the error names `ha.url`.
 
 **Proofs.**
 
-- P-27.5b-3. Argument: step 3 returns before step 4, the only step that writes a file.
-- P-27.5b-1, P-27.5b-2, P-27.5b-4, P-27.5b-5. Evidence: test.
+- P-27.5b-3. Argument: the check of the merged configuration comes before the first write.
+- P-27.5b-1, P-27.5b-2, P-27.5b-4. Evidence: test.
+
+---
+
+### 27.5c Setup Mode
+
+**Goal:** Start in setup mode when the HA URL or a required token is not set, save the checked values of the setup page, and start again in normal mode. A new host then needs no edit of a file.
+
+- **Implements:** G28. **Depends on:** 27.5b.
+- **Files:** modify `src/lib.rs`, `src/adapters/setup.rs`, `README.md` (the setup page, `CLAUDE.md` workflow item 15).
+
+**Model.**
+
+- After `begin`, `serve` starts in setup mode when `ha.url` is not set, or when `HA_TOKEN` or `OPENAI_API_KEY` is not set or is empty. Both modes need `JARVIS_WEB_TOKEN`, and setup mode uses it as the setup code.
+- Setup mode loads no model, opens no HA connection and serves no Wyoming port. It binds `web.listen` and ends the trial start of sub-phase 27.2b. Thus the next start does not roll back the save. It logs `setup mode: open http://<host>:<port>/` and runs `setup::serve` with `Installer`. After the save, `serve` gives `Ended::Restart`. Thus Jarvis exits with code 75, and the process manager starts it again. A shutdown signal gives `Ended::Stop`.
+- `serve_setup` runs the page with an `Installer` on an OpenAI base URL. `run` gives `https://api.openai.com`. The tests give the URL of `wiremock`.
+- `Installer` in `src/lib.rs` implements `Setup`:
+  1. It runs the checks of sub-phase 27.4 at the same time: HA and OpenAI, Plex when `plex_url` is set, and MQTT when `mqtt_url` is set. The HA check uses the WebSocket URL of 27.5b step 1 and the `connector` of the start.
+  2. With one or more failures, it changes no file.
+  3. Else it calls `install` (sub-phase 27.5b). A file error gives `Err` with no failure, and the log has the reason.
+- `setup::serve` gives 500 with "Jarvis cannot save the settings. The log has the reason." for `Err` with no failure, and continues.
+- Jarvis has no TLS client for HA. Thus an `https` URL gives `Unreachable` for `Home`. The install guide (sub-phase 27.11) names the `http` URL.
+
+**Acceptance criteria.**
+
+- AC-27.5c-1: With the shipped `jarvis.toml`, a CPU `settings.toml` and only `JARVIS_WEB_TOKEN` set, `run` serves the setup page on `web.listen`, and a connection to `listen` is refused.
+- AC-27.5c-2: With an `Installer` on the `wiremock` base, a `POST` with the HA URL `http://127.0.0.1:<port>` of the fake HA, its token, and an OpenAI key that `wiremock` accepts gives 200. `settings.toml` has `[ha]` with `url = "ws://127.0.0.1:<port>/api/websocket"`. `jarvis.env` has the mode 600, `HA_TOKEN`, `OPENAI_API_KEY` and the old `JARVIS_WEB_TOKEN` line. `serve_setup` gives `Ended::Restart`.
+- AC-27.5c-3: With a wrong HA token, the `POST` gives 422, and `settings.toml` and `jarvis.env` do not change.
+- AC-27.5c-4: With Plex and MQTT values that their fake servers accept, `settings.toml` also has `[plugins.plex]` with `url` and `[mqtt]` with `url`, and `jarvis.env` has `PLEX_TOKEN`, `MQTT_USERNAME` and `MQTT_PASSWORD`.
+- AC-27.5c-5: With `ha.url` in `settings.toml` and no `HA_TOKEN`, Jarvis starts in setup mode. Without `JARVIS_WEB_TOKEN`, the start fails, and the error names it.
+- AC-27.5c-6: When `FakeSetup` gives `Err` with no failure, the `POST` gives 500 with "Jarvis cannot save the settings. The log has the reason.", and `serve` continues.
+
+**Proofs.**
+
+- P-27.5c-3. Argument: step 2 returns before step 3, the only step that writes a file.
+- P-27.5c-1, P-27.5c-2, P-27.5c-4, P-27.5c-5, P-27.5c-6. Evidence: test.
 
 ---
 
@@ -248,18 +279,18 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 
 **Goal:** Start one training run after the setup, when Jarvis is first connected to HA. The first System One model then learns the names of the house, not only the seed examples of the install.
 
-- **Implements:** G16, G28. **Depends on:** 27.5b.
+- **Implements:** G16, G28. **Depends on:** 27.5c.
 - **Files:** modify `src/domain/training.rs`, `src/app/training.rs`, `src/lib.rs`, `README.md` (the first training run, `CLAUDE.md` workflow item 15).
 
 **Model.**
 
-- `TrainingState` gets `after_setup: bool`, false when the field is absent. The save of `Installer` (sub-phase 27.5b) sets it to true in `train.state`. `training.qnt` does not change: the start is its `voiceStart` action.
+- `TrainingState` gets `after_setup: bool`, false when the field is absent. The save of `Installer` (sub-phase 27.5c) sets it to true in `train.state`. `training.qnt` does not change: the start is its `voiceStart` action.
 - After the first snapshot of the hot cache in normal mode, when `after_setup` is true, Jarvis starts a run as "Start training" does (the `voiceStart` action, sub-phases 13.9c and 13.11). When the run starts, Jarvis saves the state with `after_setup` false. Thus a failed run does not start again by itself, and "Start training" can try again.
 - The run is a normal local run: it mutes the satellites, pauses Jarvis and takes the contexts from the areas of the hot cache (sub-phases 13.10e and 13.12).
 
 **Acceptance criteria.**
 
-- AC-27.6-1: After the save of AC-27.5b-2, `train.state` has `after_setup` true. After the first snapshot of the next start, `FakeTrainer` records one call with a change count of 0. The saved state has `after_setup` false.
+- AC-27.6-1: After the save of AC-27.5c-2, `train.state` has `after_setup` true. After the first snapshot of the next start, `FakeTrainer` records one call with a change count of 0. The saved state has `after_setup` false.
 - AC-27.6-2: When the state has no `after_setup`, `FakeTrainer` records no call at the start.
 
 **Proofs.**
@@ -293,7 +324,7 @@ The other values fit any house: `asr.input_gain = 4` fits the Satellite1 of the 
 
 **Goal:** Install or upgrade Jarvis with one command. The script installs the release, the models and the System One model, and starts Jarvis in setup mode.
 
-- **Implements:** G17, G28. **Depends on:** 27.5b, 27.7.
+- **Implements:** G17, G28. **Depends on:** 27.5c, 27.7.
 - **Files:** create `install.sh`. Modify `.github/workflows/release.yml`, `xtask/src/gates.rs`, `README.md` (the install command, `CLAUDE.md` workflow item 15).
 
 **Model.**
@@ -340,7 +371,7 @@ The tests run on Linux. They run `install.sh` with a temporary folder, a tempora
 
 - `Dockerfile` has `ARG BASE` and `FROM ${BASE}`. It installs `curl`, `bzip2`, `perl` and `ca-certificates` with `apt-get`. It copies `jarvis.tar.gz` of the build folder to `/usr/local/share/jarvis.tar.gz`, and extracts its `install.sh` into `/usr/local/bin`.
 - It sets `JARVIS_ARCHIVE=/usr/local/share/jarvis.tar.gz`, `LD_LIBRARY_PATH=/opt/jarvis` and `ORT_DYLIB_PATH=/opt/jarvis/libonnxruntime.so`. It has `VOLUME /opt/jarvis`, `WORKDIR /opt/jarvis` and `EXPOSE 10700 10701`.
-- The start command is `sh -c` with `install.sh && set -a && . ./jarvis.env && set +a && exec ./jarvis serve jarvis.toml`. Thus each start installs or upgrades the volume (sub-phase 27.8), and a failed install does not start Jarvis. Setup mode, the setup code and the exit code 75 after a save are the same as on a host (sub-phase 27.5b).
+- The start command is `sh -c` with `install.sh && set -a && . ./jarvis.env && set +a && exec ./jarvis serve jarvis.toml`. Thus each start installs or upgrades the volume (sub-phase 27.8), and a failed install does not start Jarvis. Setup mode, the setup code and the exit code 75 after a save are the same as on a host (sub-phase 27.5c).
 - `compose.yaml` has the services `cpu` and `gpu`, each with the profile of its name. Each has the image `ghcr.io/louislang/jarvis:<tag>-cpu` or `ghcr.io/louislang/jarvis:<tag>-cuda`, the ports `10700:10700` and `10701:10701`, the named volume `jarvis` on `/opt/jarvis`, and `restart: unless-stopped`. `<tag>` is the release tag, for example `v1.0.0`. Only `gpu` has `deploy.resources.reservations.devices` with `driver: nvidia`, `count: all` and `capabilities: [gpu]`.
 - The release workflow gets the job `image` with `needs: build`, `packages: write` and a matrix of two entries: `cuda` with `BASE=nvidia/cuda:12.8.1-cudnn-runtime-ubuntu24.04`, and `cpu` with `BASE=ubuntu:24.04`. It downloads the Linux archive as `jarvis.tar.gz`, builds the image, logs in to `ghcr.io` with `GITHUB_TOKEN`, pushes `ghcr.io/<owner>/jarvis:<tag>-<entry>` and inspects its manifest, as the training image job did (sub-phase 3.10).
 - The `release` job gets `needs: image`. It writes the tag into `compose.yaml` as into `install.sh`, and attaches `compose.yaml` to the release.
