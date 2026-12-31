@@ -998,11 +998,12 @@ mod tests {
         Value::Object(pairs.collect())
     }
 
-    /// The `[ha]` section of `jarvis.toml`.
+    /// The `[ha]` section of `jarvis.toml` with the `url` that the setup page writes.
     fn config() -> HaConfig {
-        crate::Config::parse(include_str!("../../jarvis.toml"))
-            .expect("jarvis.toml is valid")
-            .ha
+        let ha =
+            crate::Config::parse(include_str!("../../jarvis.toml")).expect("jarvis.toml is valid");
+        let url = "ws://homeassistant.local:8123/api/websocket".to_owned();
+        HaConfig { url, ..ha.ha }
     }
 
     /// Opens a transport to a `FakeHaServer` that `server` runs.

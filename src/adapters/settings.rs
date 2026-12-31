@@ -1,5 +1,6 @@
 //! The fields of the settings form: read of the merged configuration, edit of `settings.toml`
 //! that keeps its comments and order, and the backup, trial start marker and rollback of a save.
+//! Also the write of the tokens into the environment file.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -123,20 +124,39 @@ pub fn edit(
     Ok(document.to_string())
 }
 
-/// The entry of the field `name` in `document`: a key of its table, or a top-level key when
-/// `name` has no table.
+/// `text`, the text of `settings.toml`, with each dotted name of `urls`, for example
+/// `plugins.plex.url`, set to its URL. Adds the tables and the key when `text` has none. All
+/// other text stays.
 ///
 /// # Errors
 ///
-/// The table of `name` is not a table.
+/// `text` is not TOML, or a table of a name is not a table. The error names the field.
+pub fn edit_urls(text: &str, urls: &[(&str, &str)]) -> Result<String, String> {
+    let mut document: DocumentMut = text.parse().map_err(|error| format!("{error}"))?;
+    for (name, url) in urls {
+        *entry(&mut document, name)?.or_insert(Item::None) = toml_edit::value(*url);
+    }
+    Ok(document.to_string())
+}
+
+/// The entry of the field `name` in `document`: a key of its tables, which it adds when
+/// `document` has none, or a top-level key when `name` has no table.
+///
+/// # Errors
+///
+/// A table of `name` is not a table.
 fn entry<'document>(
     document: &'document mut DocumentMut,
     name: &str,
 ) -> Result<Entry<'document>, String> {
-    match name.split_once('.') {
-        Some((table, key)) => Ok(section(document, name, table)?.entry(key)),
-        None => Ok(document.entry(name)),
+    let (tables, key) = name.rsplit_once('.').unwrap_or(("", name));
+    let mut table: &mut dyn TableLike = document.as_table_mut();
+    for part in tables.split('.').filter(|part| !part.is_empty()) {
+        table = (table.entry(part).or_insert_with(toml_edit::table))
+            .as_table_like_mut()
+            .ok_or_else(|| format!("{name} needs {part} to be a table"))?;
     }
+    Ok(table.entry(key))
 }
 
 /// The table `table` of `document`, added when `document` has none.
@@ -259,6 +279,53 @@ fn removed(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Sets each variable of `entries` to its value in single quotes in the environment file `path`,
+/// which it makes when it is missing, and keeps the other lines. Writes with a rename and the
+/// mode 600, so that only the owner can read the tokens.
+///
+/// # Errors
+///
+/// A value has `'` or a line break, which a single-quoted value cannot hold, or the file cannot
+/// be read or written. The error names the variable, not the value.
+pub fn write_env(path: &Path, entries: &[(&str, &str)]) -> anyhow::Result<()> {
+    quotable(entries)?;
+    let text = match fs::read_to_string(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+        text => text?,
+    };
+    // `tempfile` makes the temporary file with the mode 600, and the rename keeps it.
+    crate::write_atomic(path, &env_text(&text, entries))
+}
+
+/// Checks that no value of `entries` has `'` or a line break, which a single-quoted value cannot
+/// hold.
+///
+/// # Errors
+///
+/// A value has `'` or a line break. The error names the variable, not the value.
+pub fn quotable(entries: &[(&str, &str)]) -> anyhow::Result<()> {
+    let unquotable = |(_, value): &&(&str, &str)| value.contains(['\'', '\n', '\r']);
+    if let Some((name, _)) = entries.iter().find(unquotable) {
+        anyhow::bail!("{name} has ' or a line break");
+    }
+    Ok(())
+}
+
+/// `text`, the text of an environment file, with each variable of `entries` set to its value in
+/// single quotes at the end, and the other lines in their order.
+fn env_text(text: &str, entries: &[(&str, &str)]) -> String {
+    let set = |line: &&str| {
+        let name = line.split_once('=').map(|(name, _)| name);
+        entries.iter().any(|&(entry, _)| name == Some(entry))
+    };
+    let kept = text.lines().filter(|line| !set(line)).map(str::to_owned);
+    let new = entries
+        .iter()
+        .map(|(name, value)| format!("{name}='{value}'"));
+    let lines: Vec<String> = kept.chain(new).collect();
+    format!("{}\n", lines.join("\n"))
+}
+
 /// Removes `<config>.rollback`, so that the status has no rollback message after the next start.
 ///
 /// # Errors
@@ -345,6 +412,7 @@ pub fn rolled_back(config: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    use anyhow::Context;
     use serde_json::json;
 
     /// The `jarvis.toml` of the repository.
@@ -500,6 +568,42 @@ mod tests {
             let left = [".bak", ".trying"].map(|suffix| beside(&config, suffix).exists());
             assert_eq!(left, [false, false], "the backup and the marker are gone");
         }
+        Ok(())
+    }
+
+    /// AC-27.5b-2.
+    #[test]
+    fn ac_27_5b_2_write_env_sets_quoted_values_with_the_mode_600() -> anyhow::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir()?;
+        let env = folder.path().join("jarvis.env");
+        fs::write(&env, "JARVIS_WEB_TOKEN=x\nHA_TOKEN='old'\n")?;
+        fs::set_permissions(&env, fs::Permissions::from_mode(0o644))?;
+        write_env(&env, &[("HA_TOKEN", "ha"), ("OPENAI_API_KEY", "sk")])?;
+        let expected = "JARVIS_WEB_TOKEN=x\nHA_TOKEN='ha'\nOPENAI_API_KEY='sk'\n";
+        assert_eq!(fs::read_to_string(&env)?, expected);
+        assert_eq!(fs::metadata(&env)?.permissions().mode() & 0o777, 0o600);
+        let missing = folder.path().join("missing.env");
+        write_env(&missing, &[("HA_TOKEN", "ha")])?;
+        assert_eq!(fs::read_to_string(&missing)?, "HA_TOKEN='ha'\n");
+        Ok(())
+    }
+
+    /// AC-27.5b-2.
+    #[test]
+    fn ac_27_5b_2_write_env_refuses_a_quote_or_a_line_break() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let env = folder.path().join("jarvis.env");
+        fs::write(&env, "HA_TOKEN='old'\n")?;
+        for value in ["it's", "a\nb"] {
+            let error = write_env(&env, &[("HA_TOKEN", value)]).err();
+            let error = format!("{:#}", error.context("no error")?);
+            assert!(
+                error.contains("HA_TOKEN") && !error.contains(value),
+                "{error}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&env)?, "HA_TOKEN='old'\n");
         Ok(())
     }
 }

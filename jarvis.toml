@@ -6,7 +6,6 @@ pools = "pools.json"
 tv = "" # entity ID of the TV media player. Empty: no TV.
 
 [ha]
-url = "ws://homeassistant.local:8123/api/websocket"
 request_timeout_ms = 30000  # music_assistant.play_media answers after its search (sub-phase 18.7)
 announce_timeout_s = 60     # announce and ask: HA answers after the audio plays
 

@@ -126,6 +126,7 @@ flowchart LR
     crate_adapters_process --> crate_adapters_process
     crate_adapters_process --> crate_domain_training
     crate_adapters_process --> crate_ports
+    crate_adapters_settings --> crate
     crate_adapters_settings --> crate_ports
     crate_adapters_setup --> crate_ports
     crate_adapters_sherpa --> crate

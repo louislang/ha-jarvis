@@ -60,10 +60,13 @@ Steps:
 3. Download the speech models with `just models`.
 4. On a GPU host, run `just gpu-models`. It needs the fp16 speech models in `/opt/jarvis-models/fp16/`. No download has them: convert them once from the fp32 exports, as `docs/spec/phase-06.md` sub-phases 6.6c and 6.7 describe.
 5. Build the System One model with `just install-python`, then `just fixture-model`.
-6. Edit `jarvis.toml`: set `ha.url`. Put your other settings into `settings.toml` beside `jarvis.toml`. Each start merges `settings.toml` over `jarvis.toml`: tables merge key by key, and each other value replaces the default. An upgrade replaces `jarvis.toml` and keeps `settings.toml`. Set `tv` to the entity ID of the media player of your Apple TV. The TV intents of `intents.toml` act on it from each room. For Plex, add `[plugins.plex]` with the `url` of your Plex server. For the status entity, add `[mqtt]` with the `url` of your MQTT broker, for example the Mosquitto broker app of HA. Without these sections, Jarvis has no Plex plugin and no status entity. To write plugin requests, set `learn.plugin_requests` to a folder that Jarvis can write and Claude Code can read. Top-level keys, such as `tv` and `device`, come before the first table:
+6. Put your settings into `settings.toml` beside `jarvis.toml`. Each start merges `settings.toml` over `jarvis.toml`: tables merge key by key, and each other value replaces the default. An upgrade replaces `jarvis.toml` and keeps `settings.toml`. Set `ha.url` in `[ha]` to the WebSocket API of HA. Without it, Jarvis does not start, and the error names `ha.url`. Set `tv` to the entity ID of the media player of your Apple TV. The TV intents of `intents.toml` act on it from each room. For Plex, add `[plugins.plex]` with the `url` of your Plex server. For the status entity, add `[mqtt]` with the `url` of your MQTT broker, for example the Mosquitto broker app of HA. Without these sections, Jarvis has no Plex plugin and no status entity. To write plugin requests, set `learn.plugin_requests` to a folder that Jarvis can write and Claude Code can read. Top-level keys, such as `tv` and `device`, come before the first table:
 
    ```toml
    tv = "media_player.living_room"
+
+   [ha]
+   url = "ws://homeassistant.local:8123/api/websocket"
 
    [plugins.plex]
    url = "http://plex.local:32400"
