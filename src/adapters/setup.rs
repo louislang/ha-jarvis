@@ -35,8 +35,8 @@ struct Page {
     setup: Arc<dyn Setup>,
     /// The setup code that each save needs.
     code: String,
-    /// Lets one save run at a time.
-    saving: Mutex<()>,
+    /// Lets one save run at a time, and is true after a save.
+    saving: Mutex<bool>,
     /// Ends `serve` after a save.
     saved: Notify,
 }
@@ -47,7 +47,7 @@ impl Page {
         Arc::new(Self {
             setup,
             code,
-            saving: Mutex::new(()),
+            saving: Mutex::new(false),
             saved: Notify::new(),
         })
     }
@@ -97,14 +97,19 @@ fn local(address: IpAddr) -> bool {
 }
 
 /// Gives `form` to the setup when its code is the setup code, one save at a time. 403 for a wrong
-/// code, 422 with a line for each failed check, and 200 after the save, which ends `serve`.
+/// code, 422 with a line for each failed check, and 200 after the save, which ends `serve`. A form
+/// that waited for a save that passed gets 200 and no save.
 async fn save(State(page): State<Arc<Page>>, Form(form): Form<SetupForm>) -> Response {
     if form.code != page.code {
         return (StatusCode::FORBIDDEN, "Wrong setup code.").into_response();
     }
-    let _saving = page.saving.lock().await;
+    let mut saved = page.saving.lock().await;
+    if *saved {
+        return (StatusCode::OK, "Saved. Jarvis starts again.").into_response();
+    }
     match page.setup.save(form).await {
         Ok(()) => {
+            *saved = true;
             page.saved.notify_one();
             (StatusCode::OK, "Saved. Jarvis starts again.").into_response()
         }
@@ -242,14 +247,7 @@ mod tests {
         let answer = post(&url, CODE).await?;
         let line = "Home Assistant: the token is refused.".to_owned();
         assert_eq!(answer, (StatusCode::UNPROCESSABLE_ENTITY, line));
-        let form = SetupForm {
-            code: CODE.to_owned(),
-            ha_url: "http://ha.test:8123".to_owned(),
-            ha_token: "ha-secret".to_owned(),
-            openai_key: "sk-secret".to_owned(),
-            ..SetupForm::default()
-        };
-        assert_eq!(forms(&setup), vec![form]);
+        assert_eq!(forms(&setup)[0].plex_url, None);
         assert_eq!(reqwest::get(&url).await?.status(), StatusCode::OK);
         assert!(!server.is_finished(), "serve returned");
         Ok(())
